@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 - 2026-12-25
 
 ### Changed
 
 - Upgrade the SDK, the dependencies and the DNA
+- Raise Android Gradle plugin to 9.1.1, Kotlin 2.4.20
+- Describe the Android build versions in the blog
 
 ## 1.0.0 - 2026-11-14
 
@@ -44,7 +46,6 @@
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.2.1 - 2026-10-26
 
@@ -107,7 +108,6 @@
 - End a run whose instantiation fails; harden build-engine.js
 
 - Test audParamId with fixed vectors and document it in both READMEs
-
 
 ## 0.0.2 - 2026-10-08
 
