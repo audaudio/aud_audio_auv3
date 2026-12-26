@@ -6,8 +6,7 @@
 
 - Let an editor change the graph of its unit
 - Find content in the container of the app group
-
-The test host checks that app, editor and unit read one file
+- Describe the graph of an editor and the music effect
 
 ## 1.0.1 - 2026-12-25
 
