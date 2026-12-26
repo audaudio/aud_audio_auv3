@@ -68,12 +68,13 @@ final graph = await AudRemoteGraph.open(
 );
 ```
 
-The example (`example/`) is the unit "Aud Example" of the graph's own
-nodes, its container app for macOS and iOS and an editor with its presets
-and four keys. Two buttons add a voice to the graph of the unit and remove it
+The example (`example/`) is the unit "Aud Example" of the graph's own nodes, its
+container app for macOS and iOS and an editor with its presets and four keys.
+Two buttons add a voice to the graph of the unit and remove it
 (`example/lib/voices.dart`); each voice takes 23 MB, so that on iOS the unit
-refuses one some day, and the editor shows its reason. The unit is built from the example's `plugin.json`, then
-the container app is built and installed with Xcode:
+refuses one sooner or later, and the editor shows its reason. The unit is built
+from the example's `plugin.json`, then the container app is built and installed
+with Xcode:
 
 ```bash
 node scripts/build-plugin.js --config example/plugin/plugin.json --platform ios

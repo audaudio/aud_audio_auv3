@@ -69,14 +69,13 @@ final graph = await AudRemoteGraph.open(
 );
 ```
 
-Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen
-Knoten des Graphen, ihre Container-App für macOS und iOS und ein Editor
-mit ihren Presets und vier Tasten. Zwei Knöpfe ergänzen eine Stimme im Graphen
-der Unit und entfernen sie (`example/lib/voices.dart`); jede Stimme belegt
-23 MB, damit die Unit unter iOS irgendwann eine ablehnt, und der Editor zeigt
-ihren Grund. Die Unit wird aus der `plugin.json` des
-Beispiels gebaut, danach die Container-App mit Xcode gebaut und
-installiert:
+Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen Knoten des
+Graphen, ihre Container-App für macOS und iOS und ein Editor mit ihren Presets
+und vier Tasten. Zwei Knöpfe ergänzen eine Stimme im Graphen der Unit und
+entfernen sie (`example/lib/voices.dart`); jede Stimme belegt 23 MB, damit die
+Unit unter iOS irgendwann eine ablehnt, und der Editor zeigt ihren Grund. Die
+Unit wird aus der `plugin.json` des Beispiels gebaut, danach die Container-App
+mit Xcode gebaut und installiert:
 
 ```bash
 node scripts/build-plugin.js --config example/plugin/plugin.json --platform ios

@@ -5,9 +5,12 @@
 ### Added
 
 - Add and remove voices in the editor of the example
+- Show why the unit refused a voice
+- Let the editor scroll in a low view
 
-Show why the unit refused a voice
-Let the editor scroll in a low view
+### Changed
+
+- Describe the voices of the example
 
 ## 1.1.0 - 2026-12-26
 
