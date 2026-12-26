@@ -8,9 +8,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:aud_audio_auv3/aud_audio_auv3.dart';
+import 'package:aud_audio_graph/aud_audio_graph.dart';
 import 'package:flutter/widgets.dart';
 
+import 'box.dart';
 import 'graph_check.dart';
+import 'voices.dart';
 
 // #############################################################################
 /// The container app of the example AUv3 (ticket 64): the app only carries
@@ -68,8 +71,9 @@ class _Page extends StatelessWidget {
 }
 
 // #############################################################################
-/// The presets of the unit to choose from and four keys that play C, E, G
-/// and C on MIDI channel 1.
+/// The presets of the unit to choose from, four keys that play C, E, G and C on
+/// MIDI channel 1, and two buttons that add a voice to the graph of the unit and
+/// remove it.
 class _Editor extends StatefulWidget {
   const _Editor({required this.shell});
 
@@ -83,6 +87,7 @@ class _EditorState extends State<_Editor> {
   List<AudShellPresetInfo> _presets = const [];
   int _preset = -1;
   late final Stream<AudShellMessage> _messages;
+  AudRemoteGraph? _graph;
 
   @override
   void initState() {
@@ -93,6 +98,7 @@ class _EditorState extends State<_Editor> {
 
   @override
   void dispose() {
+    unawaited(_graph?.close());
     widget.shell.close();
     super.dispose();
   }
@@ -104,8 +110,8 @@ class _EditorState extends State<_Editor> {
           _presets = message.presets;
           _preset = message.preset;
         });
-        if (message.settings.startsWith(graphCheckSettings) &&
-            message.version >= AudShellGraph.sinceVersion) {
+        if (message.version < AudShellGraph.sinceVersion) return;
+        if (message.settings.startsWith(graphCheckSettings)) {
           unawaited(
             runGraphCheck(
               _messages,
@@ -113,12 +119,26 @@ class _EditorState extends State<_Editor> {
               appGroup: message.settings.substring(graphCheckSettings.length),
             ),
           );
+        } else {
+          unawaited(_openGraph());
         }
       case AudShellPreset():
         setState(() => _preset = message.index);
+      case AudShellGraph():
+        // The host may have changed the graph, e.g. with an undo.
+        setState(() {});
       default:
         break;
     }
+  }
+
+  Future<void> _openGraph() async {
+    if (_graph != null) return;
+    final graph = await AudRemoteGraph.open(
+      AudShellGraph.link(_messages, widget.shell.send),
+    );
+    if (!mounted) return graph.close();
+    setState(() => _graph = graph);
   }
 
   void _key(int pitch, {required bool down}) {
@@ -129,61 +149,48 @@ class _EditorState extends State<_Editor> {
 
   @override
   Widget build(BuildContext context) => _Page(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('Aud Example', style: TextStyle(fontSize: 22)),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (var i = 0; i < _presets.length; ++i)
-              GestureDetector(
-                onTap: () => widget.shell.send(AudShellSelectPreset(i)),
-                child: _Box(label: _presets[i].name, highlighted: i == _preset),
-              ),
-          ],
-        ),
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            for (final pitch in const [60, 64, 67, 72])
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: Listener(
-                  onPointerDown: (_) => _key(pitch, down: true),
-                  onPointerUp: (_) => _key(pitch, down: false),
-                  onPointerCancel: (_) => _key(pitch, down: false),
-                  child: _Box(label: '$pitch', highlighted: false, tall: true),
+    // A host may show the editor in a lower view than it needs.
+    child: SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Aud Example', style: TextStyle(fontSize: 22)),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (var i = 0; i < _presets.length; ++i)
+                GestureDetector(
+                  onTap: () => widget.shell.send(AudShellSelectPreset(i)),
+                  child: Box(
+                    label: _presets[i].name,
+                    highlighted: i == _preset,
+                  ),
                 ),
-              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          Row(
+            children: [
+              for (final pitch in const [60, 64, 67, 72])
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Listener(
+                    onPointerDown: (_) => _key(pitch, down: true),
+                    onPointerUp: (_) => _key(pitch, down: false),
+                    onPointerCancel: (_) => _key(pitch, down: false),
+                    child: Box(label: '$pitch', tall: true),
+                  ),
+                ),
+            ],
+          ),
+          if (_graph case final graph?) ...[
+            const SizedBox(height: 24),
+            VoiceButtons(graph: graph),
           ],
-        ),
-      ],
+        ],
+      ),
     ),
-  );
-}
-
-// #############################################################################
-class _Box extends StatelessWidget {
-  const _Box({
-    required this.label,
-    required this.highlighted,
-    this.tall = false,
-  });
-
-  final String label;
-  final bool highlighted;
-  final bool tall;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: tall ? 64 : null,
-    height: tall ? 120 : 44,
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    alignment: Alignment.center,
-    color: highlighted ? const Color(0xFFFFB000) : const Color(0xFF2E5A8C),
-    child: Text(label),
   );
 }
