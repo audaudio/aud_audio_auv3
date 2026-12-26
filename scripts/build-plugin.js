@@ -198,6 +198,13 @@ function xml(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// The types the extension lists its unit under: an instrument with an audio
+// input is a music effect as well, because hosts give audio to that type only.
+function componentTypes(config) {
+  const { type } = config.auv3;
+  return config.inputs === 1 && type === 'aumu' ? ['aumu', 'aumf'] : [type];
+}
+
 // The extension's Info.plist; `fixed` gives the values Xcode would expand
 // from the target's build settings.
 function infoPlist(config, fixed = null) {
@@ -211,6 +218,30 @@ function infoPlist(config, fixed = null) {
   const editorKey = config.auv3.editorEntrypoint
     ? `\t<key>AudAuv3EditorEntrypoint</key>\n\t<string>${xml(config.auv3.editorEntrypoint)}</string>\n`
     : '';
+  const components = componentTypes(config)
+    .map(
+      (type) => `\t\t\t\t<dict>
+\t\t\t\t\t<key>description</key>
+\t\t\t\t\t<string>${xml(config.auv3.description ?? config.name)}</string>
+\t\t\t\t\t<key>manufacturer</key>
+\t\t\t\t\t<string>${xml(config.auv3.manufacturer)}</string>
+\t\t\t\t\t<key>name</key>
+\t\t\t\t\t<string>${xml(`${config.vendor}: ${config.name}`)}</string>
+\t\t\t\t\t<key>sandboxSafe</key>
+\t\t\t\t\t<true/>
+\t\t\t\t\t<key>subtype</key>
+\t\t\t\t\t<string>${xml(config.auv3.subtype)}</string>
+\t\t\t\t\t<key>tags</key>
+\t\t\t\t\t<array>
+${tags.join('\n')}
+\t\t\t\t\t</array>
+\t\t\t\t\t<key>type</key>
+\t\t\t\t\t<string>${xml(type)}</string>
+\t\t\t\t\t<key>version</key>
+\t\t\t\t\t<integer>${componentVersion(config.version)}</integer>
+\t\t\t\t</dict>`,
+    )
+    .join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -239,26 +270,7 @@ ${platformKeys}${editorKey}\t<key>NSExtension</key>
 \t\t<dict>
 \t\t\t<key>AudioComponents</key>
 \t\t\t<array>
-\t\t\t\t<dict>
-\t\t\t\t\t<key>description</key>
-\t\t\t\t\t<string>${xml(config.auv3.description ?? config.name)}</string>
-\t\t\t\t\t<key>manufacturer</key>
-\t\t\t\t\t<string>${xml(config.auv3.manufacturer)}</string>
-\t\t\t\t\t<key>name</key>
-\t\t\t\t\t<string>${xml(`${config.vendor}: ${config.name}`)}</string>
-\t\t\t\t\t<key>sandboxSafe</key>
-\t\t\t\t\t<true/>
-\t\t\t\t\t<key>subtype</key>
-\t\t\t\t\t<string>${xml(config.auv3.subtype)}</string>
-\t\t\t\t\t<key>tags</key>
-\t\t\t\t\t<array>
-${tags.join('\n')}
-\t\t\t\t\t</array>
-\t\t\t\t\t<key>type</key>
-\t\t\t\t\t<string>${xml(config.auv3.type)}</string>
-\t\t\t\t\t<key>version</key>
-\t\t\t\t\t<integer>${componentVersion(config.version)}</integer>
-\t\t\t\t</dict>
+${components}
 \t\t\t</array>
 \t\t</dict>
 \t\t<key>NSExtensionPointIdentifier</key>
@@ -483,6 +495,7 @@ module.exports = {
   frameworks,
   readConfig,
   componentVersion,
+  componentTypes,
   infoPlist,
   build,
   parseArgs,

@@ -14,6 +14,13 @@
 //
 //   aud_auv3_host <type> <subtype> <manufacturer> [--presets n]
 //     [--editor seconds] [--snapshot <png>] [--tap x,y] [--play seconds]
+//     [--graph] [--input]
+//
+// --graph runs only the checks of a graph that changes: the example's editor
+// builds a voice while blocks of 128 frames render at the pace of the clock,
+// and another instance plays the state without an editor.
+//
+// --input runs only the check of the audio input, on a music effect (aumf).
 //
 // --play renders blocks of 128 frames at the pace of the clock, as a host
 // plays live, with a new note every 120 ms over five octaves, and counts
@@ -110,6 +117,201 @@ let (loaded, loadMs) = load()
 report("load", loaded != nil, ["ms": loadMs])
 guard let unit = loaded else { exit(1) }
 let au = unit.auAudioUnit
+
+// .............................................................................
+// The changed graph, and the input
+
+// The state of the shell in a full state, as JSON.
+func shellState(_ state: [String: Any]?) -> [String: Any] {
+  guard let text = state?["aud_state"] as? String,
+        let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+  else { return [:] }
+  return json
+}
+
+func note(_ au: AUAudioUnit, _ pitch: UInt8, on: Bool) {
+  au.scheduleMIDIEventBlock?(AUEventSampleTimeImmediate, 0, 3, [on ? 0x90 : 0x80, pitch, on ? 100 : 0])
+}
+
+// Renders a note of an instance offline, after one that sets the gates of its
+// oscillators.
+func take(_ unit: AVAudioUnit) throws -> [Float] {
+  unit.auAudioUnit.isRenderingOffline = true
+  var samples: [Float] = []
+  for round in 0..<2 {
+    let renderer = try Renderer([unit], frames: 480)
+    note(unit.auAudioUnit, 60, on: true)
+    for block in 0..<150 {
+      if block == 50 { note(unit.auAudioUnit, 60, on: false) }
+      _ = try renderer.render(1, frames: 480)
+      if round == 1 {
+        let left = renderer.buffer.floatChannelData![0]
+        samples.append(contentsOf: UnsafeBufferPointer(start: left, count: 480))
+      }
+    }
+    renderer.close()
+  }
+  return samples
+}
+
+func checkGraph() throws {
+  // The settings ask the editor for the changes.
+  var full = au.fullState ?? [:]
+  var shell = shellState(full)
+  shell["editor"] = "aud-graph-check"
+  let text = try JSONSerialization.data(withJSONObject: shell)
+  full["aud_state"] = String(data: text, encoding: .utf8)!
+  au.fullState = full
+
+  let lock = NSLock()
+  var sent: [(time: Int64, pitch: UInt8, on: Bool)] = []
+  au.midiOutputEventBlock = { time, _, length, bytes in
+    if length == 3 {
+      lock.lock()
+      sent.append((time, bytes[1], bytes[0] & 0xF0 == 0x90))
+      lock.unlock()
+    }
+    return noErr
+  }
+  let live = try Renderer([unit], frames: 128, mode: .realtime)
+  var samples: [Float] = []
+  samples.reserveCapacity(48000 * 40)
+  var stop = false
+  var failedBlocks = 0
+  let ended = DispatchSemaphore(value: 0)
+  let audio = Thread {
+    let blockNs = UInt64(128.0 / 48000.0 * 1e9)
+    var next = DispatchTime.now().uptimeNanoseconds
+    while true {
+      lock.lock()
+      let over = stop
+      lock.unlock()
+      if over { break }
+      if !live.renderLive(128) { failedBlocks += 1 }
+      let left = live.buffer.floatChannelData![0]
+      samples.append(contentsOf: UnsafeBufferPointer(start: left, count: 128))
+      next += blockNs
+      let now = DispatchTime.now().uptimeNanoseconds
+      if next > now { usleep(useconds_t((next - now) / 1000)) }
+    }
+    ended.signal()
+  }
+  audio.qualityOfService = .userInteractive
+  audio.start()
+
+  var controller: NSViewController?
+  au.requestViewController { controller = $0 }
+  wait(10) { controller != nil }
+  let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 640, height: 400),
+                        styleMask: [.titled], backing: .buffered, defer: false)
+  if let controller { window.contentViewController = controller }
+  window.orderFrontRegardless()
+  var seen: [String: Any] = [:]
+  wait(30) {
+    let left = shellState(au.fullState)["editor"] as? String ?? ""
+    seen = (try? JSONSerialization.jsonObject(with: Data(left.utf8))) as? [String: Any] ?? [:]
+    return seen["done"] != nil
+  }
+  wait(1.5) { false }
+  lock.lock()
+  stop = true
+  lock.unlock()
+  ended.wait()
+  let state = au.fullState
+  window.close()
+  live.close()
+  report("graphEditor", seen["done"] != nil && seen["error"] == nil
+           && seen["adoptedMs"] != nil && failedBlocks == 0, seen)
+
+  // The host's sample times and the graph's positions may start apart; the
+  // distances are exact.
+  let times = sent.map { $0.time - (sent.first?.time ?? 0) }
+  report("timedNotes",
+         times == [0, 4800, 9600, 14400] && sent.map { $0.pitch } == [64, 64, 65, 65]
+           && sent.map { $0.on } == [true, false, true, false],
+         ["times": times, "pitches": sent.map { Int($0.pitch) }])
+  // The first note is heard, the one for the host only is not.
+  let start = Int(sent.first?.time ?? 0)
+  func peak(_ from: Int, _ to: Int) -> Float {
+    guard from >= 0, to <= samples.count, from < to else { return -1 }
+    return samples[from..<to].map { abs($0) }.max() ?? -1
+  }
+  let heard = peak(start + 960, start + 4320)
+  let unheard = peak(start + 10080, start + 14400)
+  report("hostOnlyNote", heard > 0.02 && unheard >= 0 && unheard < 1e-4,
+         ["heard": heard, "unheard": unheard])
+  // The parameter the host shows followed the edit.
+  let volume = au.parameterTree?.allParameters.first { $0.identifier == "out_master" }?.value ?? -1
+  let nodes = (shellState(state)["document"] as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
+  report("hostHears", abs(volume - 0.25) < 1e-6 && nodes.count == 5,
+         ["volume": volume, "nodes": nodes.count])
+
+  // Without an editor two other instances play the state, and as this one.
+  guard let one = load().0, let two = load().0 else {
+    report("graphState", false)
+    return
+  }
+  one.auAudioUnit.fullState = state
+  two.auAudioUnit.fullState = one.auAudioUnit.fullState
+  wait(1) { false }
+  let a = try take(unit)
+  let b = try take(one)
+  let c = try take(two)
+  func apart(_ x: [Float], _ y: [Float]) -> Float {
+    zip(x, y).map { abs($0 - $1) }.max() ?? 1
+  }
+  report("graphState", apart(a, b) == 0 && apart(b, c) == 0 && (b.map { abs($0) }.max() ?? 0) > 0.02,
+         ["furthest": max(apart(a, b), apart(b, c)), "schema": shellState(state)["schema"] ?? 0])
+}
+
+func checkInput() throws {
+  let engine = AVAudioEngine()
+  let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+  var frame = 0
+  let sine = AVAudioSourceNode(format: format) { _, _, count, list in
+    let buffers = UnsafeMutableAudioBufferListPointer(list)
+    for i in 0..<Int(count) {
+      let value = Float(0.25 * sin(2 * Double.pi * 440 * Double(frame + i) / 48000))
+      for buffer in buffers { buffer.mData!.assumingMemoryBound(to: Float.self)[i] = value }
+    }
+    frame += Int(count)
+    return noErr
+  }
+  engine.attach(sine)
+  engine.attach(unit)
+  engine.connect(sine, to: unit, format: format)
+  engine.connect(unit, to: engine.mainMixerNode, format: format)
+  try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 480)
+  // The oscillator of the example sounds until its first note.
+  try engine.start()
+  let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 480)!
+  note(au, 60, on: true)
+  for _ in 0..<20 { _ = try engine.renderOffline(480, to: buffer) }
+  note(au, 60, on: false)
+  for _ in 0..<200 { _ = try engine.renderOffline(480, to: buffer) }
+  // At half the volume of the example.
+  let begin = Int(engine.manualRenderingSampleTime)
+  _ = try engine.renderOffline(480, to: buffer)
+  let left = buffer.floatChannelData![0]
+  var furthest: Float = 0
+  for i in 0..<480 {
+    let expected = Float(0.125 * sin(2 * Double.pi * 440 * Double(begin + i) / 48000))
+    furthest = max(furthest, abs(left[i] - expected))
+  }
+  engine.stop()
+  report("input", au.inputBusses.count == 1 && furthest < 1e-4,
+         ["furthest": furthest, "inputs": au.inputBusses.count])
+}
+
+if arguments.contains("--graph") || arguments.contains("--input") {
+  do {
+    if arguments.contains("--graph") { try checkGraph() }
+    if arguments.contains("--input") { try checkInput() }
+  } catch {
+    report("render", false, ["error": "\(error)"])
+  }
+  exit(failed ? 1 : 0)
+}
 
 // .............................................................................
 // Parameters and presets

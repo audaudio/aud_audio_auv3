@@ -18,14 +18,18 @@
 // - Presets: the factory presets, in the order of presets.json;
 //   currentPreset and "Preset" follow each other.
 // - State: fullState carries the shell's state (encodeState) under
-//   `aud_state` - the preset id, the parameter values, the moved controls
-//   and the editor's settings, never a path.
+//   `aud_state` - the preset id, the parameter values, the moved controls,
+//   the editor's settings and, once an editor changed the graph, its
+//   document, never a path.
 // - Render: the host's MIDI 1.0 messages, UMP event lists and scheduled
 //   parameter changes at their sample offsets, the notes of the editor at
 //   the block's start, the host's musical context and transport state as
 //   the graph's transport; offline, a block waits for its preset to load.
-// - MIDI output "MIDI Out": the editor's notes reach the host at the
-//   block's start as they reach the graph, through the host's MIDI output
+// - Audio input: a plugin with `inputs` 1 is there twice, as an instrument
+//   (aumu), which hosts give no audio, and as a music effect (aumf) with an
+//   input bus.
+// - MIDI output "MIDI Out": the editor's notes reach the host at the frame
+//   they reach the graph, or only the host, through the host's MIDI output
 //   block, or its MIDI event list block when it sets only that one.
 //
 // The extension's principal class (AudAuv3ViewController) creates it.
@@ -38,9 +42,28 @@ NS_ASSUME_NONNULL_BEGIN
 @interface AudAuv3AudioUnit : AUAudioUnit
 
 // .............................................................................
-// [main] Plays a MIDI 1.0 channel voice message of the editor at the start
-// of the next block; NO when the queue is full because no block renders.
-- (BOOL)playEditorStatus:(uint8_t)status data1:(uint8_t)data1 data2:(uint8_t)data2;
+// [main] An editor of the protocol version `version` shows its view: from now on
+// it hears the transport and may use the graph. `send` gets each message as
+// JSON text, on a thread of the unit, until -disconnectEditor.
+- (void)connectEditorOfVersion:(NSInteger)version send:(void (^)(const char* json))send;
+
+// .............................................................................
+// [main] The editor went: what it left waiting is dropped, then the notes it
+// holds end.
+- (void)disconnectEditor;
+
+// .............................................................................
+// [main] A message `graph` of the connected editor.
+- (void)editorGraph:(NSDictionary<NSString*, id>*)message;
+
+// .............................................................................
+// [main] Plays the MIDI 1.0 channel voice messages in `bytes` with the next
+// block, or at the sample position `position` of the graph; with `hostOnly`
+// they go to the host's MIDI output only. NO when some were refused: the queue
+// is full because no block renders, or the time is too far ahead.
+- (BOOL)playEditorBytes:(NSData*)bytes
+                     at:(nullable NSNumber*)position
+               hostOnly:(BOOL)hostOnly;
 
 // .............................................................................
 // [main] The settings of the editor as the editor wrote them; kept with the

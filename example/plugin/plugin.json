@@ -5,6 +5,7 @@
   "version": "0.2.0",
   "bundleId": "com.example.audAudioAuv3Example",
   "packages": [],
+  "inputs": 1,
   "document": "document.json",
   "presets": "presets.json",
   "parameters": [

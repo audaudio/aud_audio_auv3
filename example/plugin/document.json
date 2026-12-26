@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "name": "aud_audio_auv3 example",
+  "inputChannels": [2],
   "outputChannels": [2],
   "nodes": [
     {
@@ -36,6 +37,7 @@
   "connections": [
     { "from": "osc", "to": "filter" },
     { "from": "filter", "to": "out" },
+    { "from": "graph", "to": "out", "toBus": 7 },
     { "from": "out", "to": "graph" }
   ],
   "eventConnections": [{ "from": "graph", "to": "osc" }]

@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { root, core, buildDir, readConfig, build, parseArgs } = require('./build-plugin.js');
+const { root, core, buildDir, readConfig, componentTypes, build, parseArgs } = require('./build-plugin.js');
 
 const lsregister =
   '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
@@ -30,10 +30,22 @@ function option(argv, name, fallback) {
   return at >= 0 && at + 1 < argv.length ? argv[at + 1] : fallback;
 }
 
-// The container: the example's Flutter app, built once.
+// Whether a Dart file of the example or of this package is newer than `file`.
+function isStale(file) {
+  const newest = (directory) =>
+    fs
+      .readdirSync(directory, { recursive: true })
+      .filter((name) => name.endsWith('.dart'))
+      .map((name) => fs.statSync(path.join(directory, name)).mtimeMs);
+  const packages = [path.join(root, 'lib'), path.join(root, 'example', 'lib')];
+  return Math.max(...packages.flatMap(newest)) > fs.statSync(file).mtimeMs;
+}
+
+// The container: the example's Flutter app, built again when its code changed.
 function exampleApp() {
   const built = path.join(root, 'example', 'build', 'macos', 'Build', 'Products', 'Release', 'aud_audio_auv3_example.app');
-  if (!fs.existsSync(built)) {
+  const code = path.join(built, 'Contents', 'Frameworks', 'App.framework', 'Versions', 'A', 'App');
+  if (!fs.existsSync(code) || isStale(code)) {
     const result = spawnSync('flutter', ['build', 'macos', '--release'], {
       cwd: path.join(root, 'example'),
       stdio: 'inherit',
@@ -41,6 +53,18 @@ function exampleApp() {
     if (result.status !== 0) throw new Error('flutter build macos failed');
   }
   return built;
+}
+
+// Gives the app an id of its own per signature. The sandbox keeps a container
+// for the id of an extension, and one that another signature opens waits for
+// the user to allow it: the unit would not load.
+function renameFor(sign, app) {
+  if (sign === '-') return;
+  const plist = path.join(app, 'Contents', 'Info.plist');
+  const buddy = (command) =>
+    spawnSync('/usr/libexec/PlistBuddy', ['-c', command, plist], { encoding: 'utf8' }).stdout.trim();
+  const id = buddy('Print :CFBundleIdentifier');
+  buddy(`Set :CFBundleIdentifier ${id}.s${core.hashOf([sign]).slice(0, 8)}`);
 }
 
 async function main() {
@@ -52,6 +76,7 @@ async function main() {
     core.removePath(app);
     fs.mkdirSync(path.dirname(app), { recursive: true });
     core.run('ditto', [exampleApp(), app]);
+    renameFor(sign, app);
     await build(parseArgs(['--appex', '--app', app, '--sign', sign]));
   }
   // The system knows an extension once its app is registered.
@@ -67,12 +92,18 @@ async function main() {
     fs.mkdirSync(buildDir, { recursive: true });
     core.run('swiftc', ['-O', '-o', host, source]);
   }
-  const { type, subtype, manufacturer } = config.auv3;
+  const { subtype, manufacturer } = config.auv3;
+  const types = componentTypes(config);
+  const type = types[0];
+  const checks = (more) => spawnSync(host, more, { stdio: 'inherit' }).status === 0;
   const started = new Date(Date.now() - 1000);
   const args = [type, subtype, manufacturer, '--presets', option(argv, '--presets', '1000'), '--editor', option(argv, '--editor', '1')];
   if (option(argv, '--play')) args.push('--play', option(argv, '--play'));
   const result = spawnSync(host, args, { stdio: 'inherit' });
   let failed = result.status !== 0;
+  // The editor changes the graph; the music effect hears its input.
+  if (config.auv3.editorEntrypoint && !checks([type, subtype, manufacturer, '--graph'])) failed = true;
+  if (types.includes('aumf') && !checks(['aumf', subtype, manufacturer, '--input'])) failed = true;
   // The editor said hello: its Dart code ran inside the extension and
   // reached the unit through dart:ffi; the unit logs it (info level).
   if (config.auv3.editorEntrypoint) {
@@ -91,10 +122,11 @@ async function main() {
     if (!hello) failed = true;
   }
   if (argv.includes('--validate')) {
-    const auval = spawnSync('auval', ['-strict', '-v', type, subtype, manufacturer], { encoding: 'utf8' });
-    const passed = /AU VALIDATION SUCCEEDED/.test(auval.stdout);
-    console.log(JSON.stringify({ check: 'auval', ok: passed }));
-    if (!passed) {
+    for (const each of types) {
+      const auval = spawnSync('auval', ['-strict', '-v', each, subtype, manufacturer], { encoding: 'utf8' });
+      const passed = /AU VALIDATION SUCCEEDED/.test(auval.stdout);
+      console.log(JSON.stringify({ check: 'auval', type: each, ok: passed }));
+      if (passed) continue;
       console.log(auval.stdout.split('\n').filter((line) => /FAIL|ERROR|WARNING/i.test(line)).join('\n'));
       failed = true;
     }
