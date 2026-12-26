@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-26
 
 ### Changed
 
@@ -8,10 +8,6 @@
 - Find content in the container of the app group
 - Describe the graph of an editor and the music effect
 - Keep a graph that does not load in the project
-
-The rest of the state counts all the same
-Closing the connection of an editor waits for a message on its way
-The host hears of latency and tail only when they changed
 
 ## 1.0.1 - 2026-12-25
 
@@ -59,7 +55,6 @@ The host hears of latency and tail only when they changed
 - Upgrade the dependencies published since the first pass
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.2.1 - 2026-10-26
 
@@ -122,7 +117,6 @@ The host hears of latency and tail only when they changed
 - End a run whose instantiation fails; harden build-engine.js
 
 - Test audParamId with fixed vectors and document it in both READMEs
-
 
 ## 0.0.2 - 2026-10-08
 
