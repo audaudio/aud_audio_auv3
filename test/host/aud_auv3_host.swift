@@ -14,7 +14,7 @@
 //
 //   aud_auv3_host <type> <subtype> <manufacturer> [--presets n]
 //     [--editor seconds] [--snapshot <png>] [--tap x,y] [--play seconds]
-//     [--graph] [--input]
+//     [--graph [--app-group <id>]] [--input]
 //
 // --graph runs only the checks of a graph that changes: the example's editor
 // builds a voice while blocks of 128 frames render at the pace of the clock,
@@ -158,7 +158,10 @@ func checkGraph() throws {
   // The settings ask the editor for the changes.
   var full = au.fullState ?? [:]
   var shell = shellState(full)
-  shell["editor"] = "aud-graph-check"
+  let group = arguments.firstIndex(of: "--app-group").flatMap {
+    $0 + 1 < arguments.count ? arguments[$0 + 1] : nil
+  } ?? ""
+  shell["editor"] = "aud-graph-check:" + group
   let text = try JSONSerialization.data(withJSONObject: shell)
   full["aud_state"] = String(data: text, encoding: .utf8)!
   au.fullState = full
@@ -245,6 +248,14 @@ func checkGraph() throws {
   let nodes = (shellState(state)["document"] as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
   report("hostHears", abs(volume - 0.25) < 1e-6 && nodes.count == 5,
          ["volume": volume, "nodes": nodes.count])
+
+  // App, editor and unit see one file, and the state names its place only.
+  if !group.isEmpty {
+    let assets = (shellState(state)["document"] as? [String: Any])?["assets"] as? [[String: Any]] ?? []
+    let path = assets.first?["path"] as? String ?? ""
+    report("shared", seen["shared"] as? String == "from the app" && path == "shared:shared-check.txt",
+           ["read": seen["shared"] ?? "", "asset": path])
+  }
 
   // Without an editor two other instances play the state, and as this one.
   guard let one = load().0, let two = load().0 else {

@@ -12,7 +12,10 @@
 // only.
 //
 //   node scripts/host.js [--sign <identity>] [--presets n] [--validate]
-//     [--editor seconds] [--play seconds] [--skip-build]
+//     [--editor seconds] [--play seconds] [--skip-build] [--app-group <id>]
+//
+// --app-group signs the app and its extension for an app group of the team of
+// the identity, <team>.<name>, and checks that both read one file there.
 
 'use strict';
 
@@ -70,6 +73,7 @@ function renameFor(sign, app) {
 async function main() {
   const argv = process.argv.slice(2);
   const sign = option(argv, '--sign', '-');
+  const appGroup = option(argv, '--app-group');
   const config = readConfig(path.join(root, 'example', 'plugin', 'plugin.json'));
   const app = path.join(root, 'build', 'auv3', 'example', 'aud_audio_auv3_example.app');
   if (!argv.includes('--skip-build')) {
@@ -77,7 +81,12 @@ async function main() {
     fs.mkdirSync(path.dirname(app), { recursive: true });
     core.run('ditto', [exampleApp(), app]);
     renameFor(sign, app);
-    await build(parseArgs(['--appex', '--app', app, '--sign', sign]));
+    const group = appGroup ? ['--app-group', appGroup] : [];
+    await build(parseArgs(['--appex', '--app', app, '--sign', sign, ...group]));
+  }
+  // The app leaves a file for the unit in the folder both share.
+  if (appGroup) {
+    core.run(path.join(app, 'Contents', 'MacOS', 'aud_audio_auv3_example'), [`--aud-shared-check=${appGroup}`]);
   }
   // The system knows an extension once its app is registered.
   const appex = fs
@@ -102,7 +111,9 @@ async function main() {
   const result = spawnSync(host, args, { stdio: 'inherit' });
   let failed = result.status !== 0;
   // The editor changes the graph; the music effect hears its input.
-  if (config.auv3.editorEntrypoint && !checks([type, subtype, manufacturer, '--graph'])) failed = true;
+  if (config.auv3.editorEntrypoint && !checks([type, subtype, manufacturer, '--graph', ...(appGroup ? ['--app-group', appGroup] : [])])) {
+    failed = true;
+  }
   if (types.includes('aumf') && !checks(['aumf', subtype, manufacturer, '--input'])) failed = true;
   // The editor said hello: its Dart code ran inside the extension and
   // reached the unit through dart:ffi; the unit logs it (info level).

@@ -135,6 +135,7 @@ function parseArgs(argv) {
     appex: false,
     app: null,
     sign: '-',
+    appGroup: null,
     rtsan: false,
     watchdog: false,
   };
@@ -147,6 +148,7 @@ function parseArgs(argv) {
     else if (arg === '--appex') options.appex = true;
     else if (arg === '--app') options.app = path.resolve(argv[++i]);
     else if (arg === '--sign') options.sign = argv[++i];
+    else if (arg === '--app-group') options.appGroup = argv[++i];
     else throw new Error(`Unknown option ${arg}`);
   }
   if (options.platforms.length === 0) options.platforms.push('macos');
@@ -391,7 +393,12 @@ function stageSettings(options, config, target) {
   core.removePath(target);
   fs.mkdirSync(target, { recursive: true });
   const configDir = path.dirname(options.config);
-  fs.copyFileSync(options.config, path.join(target, 'plugin.json'));
+  if (options.appGroup) {
+    const text = JSON.stringify({ ...config, appGroup: options.appGroup }, null, 2);
+    fs.writeFileSync(path.join(target, 'plugin.json'), `${text}\n`);
+  } else {
+    fs.copyFileSync(options.config, path.join(target, 'plugin.json'));
+  }
   for (const file of [config.document ?? 'document.json', config.presets ?? 'presets.json']) {
     fs.copyFileSync(path.join(configDir, file), path.join(target, file));
   }
@@ -446,13 +453,17 @@ function buildAppex(options, config, library, recipes) {
     fs.mkdirSync(path.join(contents, 'Frameworks'), { recursive: true });
     core.run('ditto', [dart, path.join(contents, 'Frameworks', 'App.framework')]);
   }
+  // The app group the app and its extension share (`shared:`).
+  const group = options.appGroup
+    ? `\t<key>com.apple.security.application-groups</key>\n\t<array>\n\t\t<string>${xml(options.appGroup)}</string>\n\t</array>\n`
+    : '';
   const entitlements = path.join(buildDir, 'appex.entitlements');
   fs.mkdirSync(buildDir, { recursive: true });
   fs.writeFileSync(
     entitlements,
     '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
       '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n' +
-      '\t<key>com.apple.security.app-sandbox</key>\n\t<true/>\n</dict>\n</plist>\n',
+      `\t<key>com.apple.security.app-sandbox</key>\n\t<true/>\n${group}</dict>\n</plist>\n`,
   );
   const sign = ['--force', '--options', 'runtime', '--timestamp=none', '--sign', options.sign];
   const embedded = path.join(contents, 'Frameworks', 'App.framework');
@@ -464,7 +475,11 @@ function buildAppex(options, config, library, recipes) {
   for (const framework of fs.existsSync(appFrameworks) ? fs.readdirSync(appFrameworks) : []) {
     core.run('codesign', [...sign, path.join(appFrameworks, framework)]);
   }
-  core.run('codesign', [...sign, '--preserve-metadata=entitlements', options.app]);
+  core.run('codesign', [
+    ...sign,
+    ...(group ? ['--entitlements', entitlements] : ['--preserve-metadata=entitlements']),
+    options.app,
+  ]);
   return appex;
 }
 

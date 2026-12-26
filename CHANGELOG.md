@@ -5,10 +5,9 @@
 ### Changed
 
 - Let an editor change the graph of its unit
+- Find content in the container of the app group
 
-fullState holds a graph that was edited
-A plugin with an input is a music effect beside the instrument
-Editors hear the transport and play MIDI at a time or to the host only
+The test host checks that app, editor and unit read one file
 
 ## 1.0.1 - 2026-12-25
 

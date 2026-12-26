@@ -213,9 +213,11 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     if (outError != nullptr) *outError = errorOf(error);
     return nil;
   }
+  const std::string shared = sharedFolder(_settings.appGroup, _settings.vendor, _settings.name);
   std::string content;
   if (!_settings.content.empty()) {
-    content = contentDirectory(_settings.content, [NSBundle mainBundle].bundlePath.UTF8String);
+    content =
+        contentDirectory(_settings.content, [NSBundle mainBundle].bundlePath.UTF8String, shared);
     if (content.empty()) {
       logError("The content of " + _settings.name + " is missing");
       if (outError != nullptr) *outError = errorOf("The content is missing");
@@ -225,6 +227,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   setCacheBudget();
   setVoiceBudget(_settings.voiceBudget);
   _engine = std::make_unique<Engine>();
+  _engine->setSharedFolder(shared);
   if (!_engine->open(_settings.document, content, kDefaultSampleRate, kDefaultMaxFrames,
                      &error, _settings.inputs)) {
     logError("The document of " + _settings.name + " does not load: " + error);

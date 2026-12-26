@@ -6,6 +6,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:aud_audio_auv3/aud_audio_auv3.dart';
 import 'package:aud_audio_core/aud_audio_core.dart';
@@ -15,17 +16,57 @@ import 'package:aud_audio_graph/aud_audio_graph.dart';
 /// The settings a host restores to make the editor change the graph by itself:
 /// a click would need the permission to control the Mac. The test host
 /// (test/host/aud_auv3_host.swift, --graph) does it and reads the answer from
-/// the settings the editor leaves in the state.
-const String graphCheckSettings = 'aud-graph-check';
+/// the settings the editor leaves in the state. An app group may follow.
+const String graphCheckSettings = 'aud-graph-check:';
+
+const String _sharedArgument = '--aud-shared-check=';
+const String _sharedFile = 'shared-check.txt';
+
+String _sharedPath(String appGroup) {
+  final folder = AudSharedFolder.path(
+    appGroup: appGroup,
+    vendor: 'audaudio',
+    name: 'Aud Example',
+  );
+  if (folder == null) throw StateError('No container of $appGroup');
+  Directory(folder).createSync(recursive: true);
+  return '$folder/$_sharedFile';
+}
+
+/// Leaves a file for the unit in the shared folder when the app was started
+/// with the argument of the test host; false without it.
+bool leaveSharedFile(List<String> arguments) {
+  for (final argument in arguments) {
+    if (!argument.startsWith(_sharedArgument)) continue;
+    final group = argument.substring(_sharedArgument.length);
+    File(_sharedPath(group)).writeAsStringSync('from the app');
+    return true;
+  }
+  return false;
+}
 
 /// Adds a voice to the graph of the unit, changes it many times and plays timed
 /// notes, then leaves what it saw as the settings of the editor.
 Future<void> runGraphCheck(
   Stream<AudShellMessage> messages,
-  void Function(AudShellMessage message) send,
-) async {
+  void Function(AudShellMessage message) send, {
+  String appGroup = '',
+}) async {
   final seen = <String, Object?>{};
   try {
+    if (appGroup.isNotEmpty) {
+      seen['shared'] = File(_sharedPath(appGroup)).readAsStringSync();
+      // The unit finds the file as well: it takes no asset that is missing.
+      send(
+        const AudShellGraph({
+          'kind': 'edit',
+          'id': -1,
+          'edits': [
+            {'op': 'asset', 'id': 'shared', 'path': 'shared:$_sharedFile'},
+          ],
+        }),
+      );
+    }
     await _change(messages, send, seen);
   } on Object catch (error) {
     seen['error'] = '$error';

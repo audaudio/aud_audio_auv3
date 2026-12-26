@@ -16,8 +16,9 @@ import 'graph_check.dart';
 /// The container app of the example AUv3 (ticket 64): the app only carries
 /// the extension, which the system registers with it; the unit plays in a
 /// host such as Logic Pro, GarageBand or Loopy Pro.
-void main() {
+void main(List<String> arguments) {
   WidgetsFlutterBinding.ensureInitialized();
+  if (leaveSharedFile(arguments)) exit(0);
   runApp(
     const _Page(
       child: Text(
@@ -103,9 +104,15 @@ class _EditorState extends State<_Editor> {
           _presets = message.presets;
           _preset = message.preset;
         });
-        if (message.settings == graphCheckSettings &&
+        if (message.settings.startsWith(graphCheckSettings) &&
             message.version >= AudShellGraph.sinceVersion) {
-          unawaited(runGraphCheck(_messages, widget.shell.send));
+          unawaited(
+            runGraphCheck(
+              _messages,
+              widget.shell.send,
+              appGroup: message.settings.substring(graphCheckSettings.length),
+            ),
+          );
         }
       case AudShellPreset():
         setState(() => _preset = message.index);
