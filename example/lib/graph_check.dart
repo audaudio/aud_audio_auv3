@@ -12,6 +12,8 @@ import 'package:aud_audio_auv3/aud_audio_auv3.dart';
 import 'package:aud_audio_core/aud_audio_core.dart';
 import 'package:aud_audio_graph/aud_audio_graph.dart';
 
+import 'voices.dart';
+
 // #############################################################################
 /// The settings a host restores to make the editor change the graph by itself:
 /// a click would need the permission to control the Mac. The test host
@@ -85,6 +87,15 @@ Future<void> _change(
       await messages.firstWhere((message) => message is AudShellTransport)
           as AudShellTransport;
   seen['tempo'] = (await transport()).tempo;
+
+  // What the buttons of the editor do: two voices come and go.
+  final voices = Voices(graph);
+  await voices.add();
+  await voices.add();
+  seen['voices'] = voices.count;
+  await voices.remove();
+  await voices.remove();
+  if (voices.count != 0) throw StateError('${voices.count} voices are left');
 
   // The voice plays the notes of the host an octave higher.
   final out = graph.nodeNamed('out')!;
