@@ -58,6 +58,16 @@ void auv3EditorMain(List<String> arguments) {
 }
 ```
 
+The editor changes the graph of its unit with the calls an app uses on its own
+graph (`example/lib/graph_check.dart`):
+
+```dart
+final messages = shell.messages.asBroadcastStream();
+final graph = await AudRemoteGraph.open(
+  AudShellGraph.link(messages, shell.send),
+);
+```
+
 The example (`example/`) is the unit "Aud Example" of the graph's own
 nodes, its container app for macOS and iOS and an editor with its presets
 and four keys. The unit is built from the example's `plugin.json`, then
@@ -80,6 +90,10 @@ Audio capability. The unit then plays in an Audio Unit host.
   its notices and those of every Dart package into
   `App.framework/flutter_assets/NOTICES.Z`
 
+- Hosts give audio to a music effect only: with `inputs` 1 in `plugin.json` the
+  unit is listed twice, as an instrument (`aumu`), whose input is silent, and as
+  a music effect (`aumf`)
+
 ## Documentation
 
 - [doc/plugin-bundle.md](doc/plugin-bundle.md): what an app hands the
@@ -95,7 +109,9 @@ Audio capability. The unit then plays in an Audio Unit host.
   engine of `aud_audio_plugin` - parameters, factory presets, `fullState`
   with the editor's settings, whose change notifies the host, the host's
   MIDI and transport, offline rendering, the editor's notes as the MIDI
-  output "MIDI Out", and a render meter in the system log every 2 s.
+  output "MIDI Out", and a render meter in the system log every 2 s. Once an
+  editor changed the graph, `fullState` holds its document, which units before
+  1.1.0 refuse.
 - The editor (`src/aud_auv3_view_controller.mm`,
   `src/aud_auv3_editor_bridge.h`): Flutter inside the extension, which
   talks to the unit with `dart:ffi` (`src/aud_auv3_editor_api.h`) in the
@@ -119,15 +135,19 @@ Tickets run through the `gg` workflow: see the
 dart pub get
 node scripts/test-native.js
 dart test
-node scripts/host.js --sign "<identity>" --validate
+node scripts/host.js --sign "<identity>" --validate \
+  --app-group <team>.com.example.audAudioAuv3Example
 ```
 
 `test-native.js` runs the native unit tests of `test/native`. `host.js`
 builds the example's container app with its extension for macOS, registers
 it and runs the test host `test/host/aud_auv3_host.swift`, which loads the
 unit out of process as Logic Pro does: presets, rendering, state, two
-instances, realtime blocks, the MIDI output and the editor; `--validate`
-runs `auval` too, `--play <seconds>` plays live in the realtime mode.
+instances, realtime blocks, the MIDI output, the editor, a graph the editor
+changes and the audio input; `--validate` runs `auval` too, for both types,
+`--play <seconds>` plays live in the realtime mode. `--app-group` checks that
+app, editor and unit read one file at `shared:`; the group starts with the team
+of the identity. The extension does not start with an ad hoc signature.
 
 ## License
 

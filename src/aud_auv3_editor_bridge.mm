@@ -10,7 +10,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <set>
 #include <unordered_map>
 #include <utility>
 
@@ -22,7 +21,7 @@ using namespace aud_auv3;
 namespace {
 
 // The version of the shell protocol the bridge speaks (audShellProtocolVersion).
-constexpr NSInteger kProtocolVersion = 3;
+constexpr NSInteger kProtocolVersion = 4;
 
 // A bridge and the receiver its editor connected.
 struct Connection {
@@ -42,14 +41,31 @@ std::unordered_map<int64_t, Connection>& registry() {
 
 std::atomic<int64_t> nextInstance{1};
 
+// [any thread] Hands the editor of `instance` the `length` bytes of JSON at
+// `text` in memory it frees; nothing without a receiver.
+void sendTo(int64_t instance, const void* text, size_t length) {
+  char* copy = static_cast<char*>(std::malloc(length + 1));
+  std::memcpy(copy, text, length);
+  copy[length] = '\0';
+  {
+    // Called under the lock: once aud_auv3_editor_disconnect() returned, the
+    // editor frees its receiver. A receiver only passes the text on.
+    std::lock_guard<std::mutex> lock(registryMutex());
+    const auto it = registry().find(instance);
+    if (it != registry().end() && it->second.receiver != nullptr) {
+      it->second.receiver(copy);
+      return;
+    }
+  }
+  std::free(copy);
+}
+
 }  // namespace
 
 @implementation AudAuv3EditorBridge {
   __weak AudAuv3AudioUnit* _unit;
   int64_t _instance;
-  // The notes the editor holds: channel and pitch.
-  std::set<std::pair<uint8_t, uint8_t>> _held;
-  // The editor's messages the unit had no room for.
+  // The times the unit refused messages of the editor.
   uint64_t _dropped;
   NSDate* _start;
   NSTimeInterval _helloAfter;
@@ -81,22 +97,10 @@ std::atomic<int64_t> nextInstance{1};
   return _instance;
 }
 
-// Hands the editor `message` as JSON text it frees; nothing without a
-// receiver.
+// Hands the editor `message` as JSON text.
 - (void)send:(NSDictionary<NSString*, id>*)message {
-  AudAuv3EditorReceiver receiver = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(registryMutex());
-    const auto it = registry().find(_instance);
-    if (it != registry().end()) receiver = it->second.receiver;
-  }
-  if (receiver == nullptr) return;
   NSData* data = [NSJSONSerialization dataWithJSONObject:message options:0 error:nil];
-  if (data == nil) return;
-  char* text = static_cast<char*>(std::malloc(data.length + 1));
-  std::memcpy(text, data.bytes, data.length);
-  text[data.length] = '\0';
-  receiver(text);
+  if (data != nil) sendTo(_instance, data.bytes, data.length);
 }
 
 - (NSTimeInterval)helloAfter {
@@ -121,10 +125,18 @@ std::atomic<int64_t> nextInstance{1};
     logInfo("The editor of instance " + std::to_string(_instance) + " said hello after " +
             std::to_string(static_cast<int>(_helloAfter * 1000)) + " ms");
     [self welcome:unit];
+    NSNumber* version = message[@"version"];
+    const int64_t instance = _instance;
+    [unit connectEditorOfVersion:[version isKindOfClass:[NSNumber class]] ? version.integerValue : 0
+                            send:^(const char* json) {
+                              sendTo(instance, json, std::strlen(json));
+                            }];
   } else if ([type isEqualToString:@"selectPreset"]) {
     [unit selectPreset:[message[@"index"] integerValue]];
   } else if ([type isEqualToString:@"midi"]) {
-    [self play:message[@"bytes"] on:unit];
+    [self play:message on:unit];
+  } else if ([type isEqualToString:@"graph"]) {
+    [unit editorGraph:message];
   } else if ([type isEqualToString:@"settings"]) {
     NSString* settings = message[@"settings"];
     if ([settings isKindOfClass:[NSString class]]) unit.editorSettings = settings;
@@ -173,46 +185,30 @@ std::atomic<int64_t> nextInstance{1};
   _welcomed = YES;
 }
 
-// Plays complete MIDI 1.0 messages; a note on adds the note to those the
-// editor holds, a note off or a note on of velocity 0 removes it.
-- (void)play:(NSArray*)bytes on:(AudAuv3AudioUnit*)unit {
-  if (![bytes isKindOfClass:[NSArray class]]) return;
-  NSUInteger at = 0;
-  while (at < bytes.count) {
-    const uint8_t status = static_cast<uint8_t>([bytes[at] unsignedIntValue]);
-    const uint32_t data = midiDataBytes(status);
-    // A message without a channel voice status, or cut short, ends it.
-    if (data == 0 || at + data >= bytes.count) break;
-    const uint8_t data1 = static_cast<uint8_t>([bytes[at + 1] unsignedIntValue] & 0x7F);
-    const uint8_t data2 =
-        data > 1 ? static_cast<uint8_t>([bytes[at + 2] unsignedIntValue] & 0x7F) : 0;
-    at += 1 + data;
-    // Without a rendering block the queue fills: a dropped note is no held
-    // one.
-    if (![unit playEditorStatus:status data1:data1 data2:data2]) {
-      if (_dropped++ % 100 == 0) {
-        logError("The unit takes no notes of the editor of instance " +
-                 std::to_string(_instance) + ": " + std::to_string(_dropped) + " dropped");
-      }
-      continue;
-    }
-    const uint8_t channel = status & 0x0F;
-    if ((status & 0xF0) == 0x90 && data2 > 0) {
-      _held.insert({channel, data1});
-    } else if ((status & 0xF0) == 0x80 || (status & 0xF0) == 0x90) {
-      _held.erase({channel, data1});
-    }
+// Plays the bytes of a message `midi`, at its time and on its way.
+- (void)play:(NSDictionary<NSString*, id>*)message on:(AudAuv3AudioUnit*)unit {
+  NSArray* numbers = message[@"bytes"];
+  if (![numbers isKindOfClass:[NSArray class]]) return;
+  NSMutableData* bytes = [NSMutableData dataWithCapacity:numbers.count];
+  for (NSNumber* number in numbers) {
+    if (![number isKindOfClass:[NSNumber class]]) return;
+    const uint8_t byte = number.unsignedCharValue;
+    [bytes appendBytes:&byte length:1];
+  }
+  NSNumber* at = [message[@"at"] isKindOfClass:[NSNumber class]] ? message[@"at"] : nil;
+  const BOOL hostOnly = [message[@"hostOnly"] isKindOfClass:[NSNumber class]] &&
+                        [message[@"hostOnly"] boolValue];
+  if ([unit playEditorBytes:bytes at:at hostOnly:hostOnly]) return;
+  if (_dropped++ % 100 == 0) {
+    logError("The unit refused notes of the editor of instance " + std::to_string(_instance) +
+             ", " + std::to_string(_dropped) + " times so far");
   }
 }
 
 - (void)end {
   if (_ended) return;
   _ended = YES;
-  AudAuv3AudioUnit* unit = _unit;
-  for (const auto& [channel, pitch] : _held) {
-    (void)[unit playEditorStatus:static_cast<uint8_t>(0x80 | channel) data1:pitch data2:0];
-  }
-  _held.clear();
+  [_unit disconnectEditor];
   std::lock_guard<std::mutex> lock(registryMutex());
   registry().erase(_instance);
 }

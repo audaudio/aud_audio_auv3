@@ -4,17 +4,21 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:aud_audio_auv3/aud_audio_auv3.dart';
 import 'package:flutter/widgets.dart';
 
+import 'graph_check.dart';
+
 // #############################################################################
 /// The container app of the example AUv3 (ticket 64): the app only carries
 /// the extension, which the system registers with it; the unit plays in a
 /// host such as Logic Pro, GarageBand or Loopy Pro.
-void main() {
+void main(List<String> arguments) {
   WidgetsFlutterBinding.ensureInitialized();
+  if (leaveSharedFile(arguments)) exit(0);
   runApp(
     const _Page(
       child: Text(
@@ -78,11 +82,12 @@ class _Editor extends StatefulWidget {
 class _EditorState extends State<_Editor> {
   List<AudShellPresetInfo> _presets = const [];
   int _preset = -1;
+  late final Stream<AudShellMessage> _messages;
 
   @override
   void initState() {
     super.initState();
-    widget.shell.messages.listen(_receive);
+    _messages = widget.shell.messages.asBroadcastStream()..listen(_receive);
     widget.shell.send(AudShellHello(token: '', instance: 0, pid: pid));
   }
 
@@ -99,6 +104,16 @@ class _EditorState extends State<_Editor> {
           _presets = message.presets;
           _preset = message.preset;
         });
+        if (message.settings.startsWith(graphCheckSettings) &&
+            message.version >= AudShellGraph.sinceVersion) {
+          unawaited(
+            runGraphCheck(
+              _messages,
+              widget.shell.send,
+              appGroup: message.settings.substring(graphCheckSettings.length),
+            ),
+          );
+        }
       case AudShellPreset():
         setState(() => _preset = message.index);
       default:

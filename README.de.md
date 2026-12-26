@@ -59,6 +59,16 @@ void auv3EditorMain(List<String> arguments) {
 }
 ```
 
+Der Editor ändert den Graphen seiner Unit mit den Aufrufen, die eine App für ihren
+eigenen Graphen nutzt (`example/lib/graph_check.dart`):
+
+```dart
+final messages = shell.messages.asBroadcastStream();
+final graph = await AudRemoteGraph.open(
+  AudShellGraph.link(messages, shell.send),
+);
+```
+
 Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen
 Knoten des Graphen, ihre Container-App für macOS und iOS und ein Editor
 mit ihren Presets und vier Tasten. Die Unit wird aus der `plugin.json` des
@@ -82,6 +92,12 @@ Fähigkeit Inter-App Audio. Die Unit spielt dann in einem Audio-Unit-Host.
 - Flutter (BSD-3-Clause) reist in der Erweiterung mit; `flutter build`
   schreibt seine Hinweise und die jedes Dart-Pakets in
   `App.framework/flutter_assets/NOTICES.Z`
+
+- Hosts geben Audio nur an einen Musik-Effekt: Mit `inputs` 1 in `plugin.json`
+  steht die Unit zweimal in der Liste, als Instrument (`aumu`), dessen Eingang
+  still ist, und als Musik-Effekt (`aumf`)
+- Ein von einem Editor geänderter Graph steht mit seinem Dokument in `fullState`;
+  Units vor 1.1.0 lehnen diesen Zustand ab
 
 ## Dokumentation
 
@@ -124,8 +140,13 @@ Tickets laufen über den `gg`-Workflow: siehe den
 dart pub get
 node scripts/test-native.js
 dart test
-node scripts/host.js --sign "<identity>" --validate
+node scripts/host.js --sign "<identity>" --validate \
+  --app-group <team>.com.example.audAudioAuv3Example
 ```
+
+Mit einer Ad-hoc-Signatur startet die Extension nicht. `--app-group` prüft, dass
+App, Editor und Unit unter `shared:` eine Datei lesen; die Gruppe beginnt mit dem
+Team der Identität.
 
 `test-native.js` führt die nativen Unit-Tests von `test/native` aus.
 `host.js` baut die Container-App des Beispiels mit ihrer Erweiterung für

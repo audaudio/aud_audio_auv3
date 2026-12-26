@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 - 2026-12-26
+
+### Changed
+
+- Let an editor change the graph of its unit
+- Find content in the container of the app group
+- Describe the graph of an editor and the music effect
+- Keep a graph that does not load in the project
+
 ## 1.0.1 - 2026-12-25
 
 ### Changed

@@ -22,6 +22,11 @@ section:
   "packages": [],
   "document": "document.json",
   "presets": "presets.json",
+  // 1 lists the unit as a music effect with an audio input as well; the
+  // document then has "inputChannels": [2].
+  "inputs": 1,
+  // The app group of app and extension: its container is `shared:`.
+  "appGroup": "TEAMID.com.example.audAudioAuv3Example",
   // The content inside the extension (macOS, then iOS): the sandbox lets
   // an extension read its own bundle, not the app around it.
   "content": ["bundle:Contents/Resources/content/sfz", "bundle:content/sfz"],

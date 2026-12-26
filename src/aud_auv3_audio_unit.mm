@@ -46,13 +46,6 @@ const double kTickNs = [] {
 // The key of the shell's state in fullState.
 NSString* const kStateKey = @"aud_state";
 
-// A MIDI message of the editor on its way to the render thread.
-struct EditorMidi {
-  uint8_t status;
-  uint8_t data1;
-  uint8_t data2;
-};
-
 // The stable id of the parameter "Preset", the one of the VST3 shell.
 uint32_t presetParamId() {
   static const uint32_t id = aud_host_param_id("shell", "preset");
@@ -87,13 +80,22 @@ struct RenderState {
   std::atomic<int32_t>* preset = nullptr;
   std::atomic<float>* controlValues = nullptr;
   std::atomic<bool>* controlDirty = nullptr;
-  AudSpscQueue<EditorMidi> editorMidi{256};
+  EditorMidi editorMidi;
   AUHostMusicalContextBlock musicalContext = nil;
   AUHostTransportStateBlock transportState = nil;
   AUMIDIOutputEventBlock midiOutput = nil;
   AUMIDIEventListBlock midiOutputList = nil;
   AUAudioFrameCount maxFrames = kDefaultMaxFrames;
   std::vector<float> scratch;
+  // Whether the unit has an input bus, and the buffers it pulls the input
+  // into.
+  bool hasInput = false;
+  std::vector<float> input;
+  struct {
+    AudioBufferList list;
+    AudioBuffer second;
+  } inputList{};
+  const float* inputChannels[2] = {};
   TransportClock clock;
   AudTransportSegment segment{};
   AudTransportSnapshot snapshot{};
@@ -123,9 +125,9 @@ struct RenderState {
   }
 };
 
-// Hands a note of the editor to the host's MIDI output at the block's
-// start.
-void sendMidi(const RenderState& state, const EditorMidi& midi,
+// Hands a message of the editor to the host's MIDI output; a host without one
+// gets none.
+void sendMidi(const RenderState& state, const EditorMidiMessage& midi,
               Float64 sampleTime) AUD_PLUGIN_NONBLOCKING {
   const auto time = static_cast<AUEventSampleTime>(sampleTime);
   if (state.midiOutput != nil) {
@@ -145,6 +147,29 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   }
 }
 
+// Pulls the host's input for a block into the buffers of the unit; null for a
+// unit without an input, or a host that has nothing connected.
+const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* flags,
+                              const AudioTimeStamp* timestamp, AUAudioFrameCount frames,
+                              __unsafe_unretained AURenderPullInputBlock pull)
+    AUD_PLUGIN_NONBLOCKING {
+  if (!state.hasInput || pull == nil) return nullptr;
+  AudioBufferList& list = state.inputList.list;
+  list.mNumberBuffers = 2;
+  for (UInt32 c = 0; c < 2; ++c) {
+    list.mBuffers[c].mNumberChannels = 1;
+    list.mBuffers[c].mDataByteSize = frames * sizeof(float);
+    list.mBuffers[c].mData = state.input.data() + c * state.maxFrames;
+  }
+  if (pull(flags, timestamp, frames, 0, &list) != noErr) return nullptr;
+  // The host may have put buffers of its own in the list.
+  for (UInt32 c = 0; c < 2; ++c) {
+    state.inputChannels[c] = static_cast<const float*>(list.mBuffers[c].mData);
+    if (state.inputChannels[c] == nullptr) return nullptr;
+  }
+  return state.inputChannels;
+}
+
 }  // namespace
 
 // #############################################################################
@@ -152,6 +177,12 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   Settings _settings;
   std::unique_ptr<Engine> _engine;
   std::unique_ptr<RenderState> _render;
+  // The connected editor of version 4 or later.
+  std::unique_ptr<GraphSession> _session;
+  // Whether -graphEdited waits for the main thread already.
+  std::shared_ptr<std::atomic<bool>> _editPending;
+  AUAudioUnitBus* _inputBus;
+  AUAudioUnitBusArray* _inputBusArray;
   std::atomic<int32_t> _preset;
   std::unique_ptr<std::atomic<float>[]> _controlValues;
   std::unique_ptr<std::atomic<bool>[]> _controlDirty;
@@ -168,6 +199,9 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   NSArray<NSString*>* _presetNames;
   NSArray<NSString*>* _presetIds;
   NSString* _editorSettings;
+  // What the host knows of the graph (main thread).
+  int32_t _toldLatency;
+  uint32_t _toldTail;
 }
 
 - (instancetype)initWithComponentDescription:(AudioComponentDescription)description
@@ -182,9 +216,11 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
     if (outError != nullptr) *outError = errorOf(error);
     return nil;
   }
+  const std::string shared = sharedFolder(_settings.appGroup, _settings.vendor, _settings.name);
   std::string content;
   if (!_settings.content.empty()) {
-    content = contentDirectory(_settings.content, [NSBundle mainBundle].bundlePath.UTF8String);
+    content =
+        contentDirectory(_settings.content, [NSBundle mainBundle].bundlePath.UTF8String, shared);
     if (content.empty()) {
       logError("The content of " + _settings.name + " is missing");
       if (outError != nullptr) *outError = errorOf("The content is missing");
@@ -194,13 +230,16 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   setCacheBudget();
   setVoiceBudget(_settings.voiceBudget);
   _engine = std::make_unique<Engine>();
+  _engine->setSharedFolder(shared);
   if (!_engine->open(_settings.document, content, kDefaultSampleRate, kDefaultMaxFrames,
-                     &error)) {
+                     &error, _settings.inputs)) {
     logError("The document of " + _settings.name + " does not load: " + error);
     if (outError != nullptr) *outError = errorOf(error);
     return nil;
   }
+  _engine->setMemoryGuard(nullptr, int64_t{_settings.memoryReserveMB} << 20);
   _alive = std::make_shared<std::atomic<bool>>(true);
+  _editPending = std::make_shared<std::atomic<bool>>(false);
   _preset.store(static_cast<int32_t>(_settings.defaultPreset));
   _controlValues = std::make_unique<std::atomic<float>[]>(_settings.controls.size());
   _controlDirty = std::make_unique<std::atomic<bool>[]>(_settings.controls.size());
@@ -220,6 +259,17 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   _outputBusArray = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self
                                                            busType:AUAudioUnitBusTypeOutput
                                                             busses:@[ _outputBus ]];
+  // Hosts give audio to a music effect only; the instrument hears silence.
+  const bool hasInput =
+      _settings.inputs > 0 && description.componentType == kAudioUnitType_MusicEffect;
+  if (hasInput) {
+    _inputBus = [[AUAudioUnitBus alloc] initWithFormat:format error:outError];
+    if (_inputBus == nil) return nil;
+    _inputBus.maximumChannelCount = 2;
+  }
+  _inputBusArray = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self
+                                                          busType:AUAudioUnitBusTypeInput
+                                                           busses:hasInput ? @[ _inputBus ] : @[]];
   [self makePresets];
   [self makeParameterTree];
 
@@ -230,20 +280,23 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   _render->controlValues = _controlValues.get();
   _render->controlDirty = _controlDirty.get();
   _render->clock = TransportClock(_settings.freeRunningTransport);
+  _render->hasInput = hasInput;
 
   // A preset applied on the engine's control thread: the host hears the
   // new values on the main thread.
   __weak AudAuv3AudioUnit* weakSelf = self;
   std::shared_ptr<std::atomic<bool>> alive = _alive;
-  _engine->setPresets(&_settings.presets, [weakSelf, alive](uint32_t index) {
+  _engine->setPresets(&_settings.presets, [weakSelf, alive](uint32_t) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (!alive->load()) return;
-      [weakSelf presetApplied:index];
+      if (alive->load()) [weakSelf requestedPresetApplied];
     });
   });
+  [self observeEdits];
   if (!_settings.presets.empty()) {
     _engine->applyPreset(_settings.presets[_settings.defaultPreset], &error);
   }
+  _toldLatency = _engine->latency();
+  _toldTail = _engine->tail();
   self.maximumFramesToRender = kDefaultMaxFrames;
   logInfo(_settings.name + " is ready, content in " + content);
   return self;
@@ -251,7 +304,60 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
 
 - (void)dealloc {
   if (_alive) _alive->store(false);
+  // Before the engine it talks to.
+  _session.reset();
   if (_meter != nil) dispatch_source_cancel(_meter);
+}
+
+// .............................................................................
+// The engine tells of edits of the graph on its control thread; the host and the
+// parameter tree hear of them on the main thread, once for all that came until
+// then.
+- (void)observeEdits {
+  __weak AudAuv3AudioUnit* weakSelf = self;
+  std::shared_ptr<std::atomic<bool>> alive = _alive;
+  std::shared_ptr<std::atomic<bool>> pending = _editPending;
+  EditObserver observer;
+  observer.edited = [weakSelf, alive, pending] {
+    if (pending->exchange(true)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      pending->store(false);
+      if (alive->load()) [weakSelf graphEdited];
+    });
+  };
+  observer.hostParamSet = [weakSelf, alive](uint32_t id, float) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (alive->load()) [weakSelf hostParameterWasSet:id];
+    });
+  };
+  _engine->setEditObserver(_settings.params, std::move(observer));
+}
+
+// [main] The graph is another one: hosts that observe the state or the latency
+// learn of it.
+- (void)graphEdited {
+  NSMutableArray<NSString*>* keys =
+      [NSMutableArray arrayWithObjects:@"fullState", @"fullStateForDocument", nil];
+  // Only a real change: a host may compute its delays anew for each.
+  const int32_t latency = _engine->latency();
+  const uint32_t tail = _engine->tail();
+  if (latency != _toldLatency) [keys addObject:@"latency"];
+  if (tail != _toldTail) [keys addObject:@"tailTime"];
+  _toldLatency = latency;
+  _toldTail = tail;
+  for (NSString* key in keys) {
+    [self willChangeValueForKey:key];
+    [self didChangeValueForKey:key];
+  }
+}
+
+// [main] An edit set a parameter the host shows: the tree takes the value the
+// engine has now, which may be that of a state restored meanwhile.
+- (void)hostParameterWasSet:(uint32_t)id {
+  const float value = _engine->value(id);
+  _echo.store(true);
+  [_tree parameterWithAddress:id].value = value;
+  _echo.store(false);
 }
 
 // .............................................................................
@@ -383,6 +489,13 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   [self presetApplied:static_cast<uint32_t>(index)];
 }
 
+// [main] A preset the render thread asked for applied; the host may have
+// restored a state meanwhile.
+- (void)requestedPresetApplied {
+  const int32_t index = _preset.load();
+  if (index >= 0) [self presetApplied:static_cast<uint32_t>(index)];
+}
+
 // [main] A preset applied: the parameters, currentPreset and presetIndex
 // show its values.
 - (void)presetApplied:(uint32_t)index {
@@ -434,8 +547,41 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   logInfo("The editor's settings changed: " + std::to_string(bytes) + " bytes");
 }
 
-- (BOOL)playEditorStatus:(uint8_t)status data1:(uint8_t)data1 data2:(uint8_t)data2 {
-  return _render->editorMidi.push({status, data1, data2});
+- (void)connectEditorOfVersion:(NSInteger)version send:(void (^)(const char* json))send {
+  _session.reset();
+  if (version < kGraphProtocolVersion) return;
+  _session = std::make_unique<GraphSession>(*_engine, [send](aud::Json message) {
+    message.set("instance", aud::Json::ofNumber(0));
+    std::string text;
+    aud::writeJson(message, 0, &text);
+    send(text.c_str());
+  });
+  _session->setHearsTransport(true);
+}
+
+- (void)disconnectEditor {
+  _session.reset();
+  _render->editorMidi.release();
+}
+
+- (void)editorGraph:(NSDictionary<NSString*, id>*)message {
+  if (_session == nullptr) return;
+  NSData* data = [NSJSONSerialization dataWithJSONObject:message options:0 error:nil];
+  aud::Json json;
+  if (data != nil &&
+      aud::parseJson(static_cast<const char*>(data.bytes), data.length, &json, nullptr)) {
+    _session->receive(std::move(json));
+  }
+}
+
+- (BOOL)playEditorBytes:(NSData*)bytes
+                     at:(nullable NSNumber*)position
+               hostOnly:(BOOL)hostOnly {
+  const auto* first = static_cast<const uint8_t*>(bytes.bytes);
+  std::optional<int64_t> at;
+  if (position != nil) at = position.longLongValue;
+  return _render->editorMidi.play({first, first + bytes.length}, at, hostOnly,
+                                  _engine->samplePosition(), _render->sampleRate.load());
 }
 
 // .............................................................................
@@ -443,6 +589,10 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
 
 - (AUAudioUnitBusArray*)outputBusses {
   return _outputBusArray;
+}
+
+- (AUAudioUnitBusArray*)inputBusses {
+  return _inputBusArray;
 }
 
 - (AUParameterTree*)parameterTree {
@@ -454,7 +604,7 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
 }
 
 - (NSArray<NSNumber*>*)channelCapabilities {
-  return @[ @0, @2 ];
+  return _inputBus != nil ? @[ @2, @2 ] : @[ @0, @2 ];
 }
 
 - (BOOL)shouldChangeToFormat:(AVAudioFormat*)format forBus:(AUAudioUnitBus*)bus {
@@ -511,9 +661,11 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
     if (std::isfinite(value)) saved.controls.emplace_back(_settings.controls[i].id, value);
   }
   saved.editor = _editorSettings.UTF8String;
+  saved.document = _engine->editedGraph();
   state[kStateKey] = @(encodeState(saved).c_str());
   logInfo("The host takes the state: preset " + saved.preset + ", " +
-          std::to_string(saved.editor.size()) + " bytes of the editor's settings");
+          std::to_string(saved.editor.size()) + " bytes of the editor's settings, " +
+          std::to_string(saved.document.size()) + " bytes of its graph");
   return state;
 }
 
@@ -537,18 +689,19 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   }
   logInfo("The host restores the state: preset " + restored.preset + ", " +
           std::to_string(restored.editor.size()) + " bytes of the editor's settings");
-  // The preset first, its values after: the state's values are newer. A
-  // preset the extension no longer has keeps the one that plays.
+  // The graph first: the one an editor made, or that of the extension with the
+  // preset; one the extension no longer has keeps the one that plays. Without
+  // the graph of the state, e.g. for a missing file, the rest of it still
+  // counts, and the engine keeps the graph for the project.
   const int32_t index = _settings.presetIndex(restored.preset);
-  if (index >= 0) {
-    if (!_engine->applyPreset(_settings.presets[static_cast<size_t>(index)], &error)) {
-      logError(error);
-    }
-    _preset.store(index);
+  if (!_engine->restoreGraph(
+          restored.document, &error,
+          index < 0 ? nullptr : &_settings.presets[static_cast<size_t>(index)])) {
+    logError("The graph of the state does not load, the project keeps it: " + error);
   }
-  for (const auto& [id, plain] : restored.params) {
-    if (_engine->param(id) != nullptr) _engine->setParam(id, plain);
-  }
+  if (index >= 0) _preset.store(index);
+  // Its values after the preset: they are newer.
+  _engine->setParams(restored.params);
   for (const auto& [id, value] : restored.controls) {
     for (size_t i = 0; i < _settings.controls.size(); ++i) {
       if (_settings.controls[i].id != id) continue;
@@ -564,6 +717,10 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
     if (std::isfinite(value)) [_tree parameterWithAddress:_settings.controls[i].paramId].value = value;
   }
   _echo.store(false);
+  _toldLatency = _engine->latency();
+  _toldTail = _engine->tail();
+  [self willChangeValueForKey:@"latency"];
+  [self didChangeValueForKey:@"latency"];
 }
 
 - (BOOL)allocateRenderResourcesAndReturnError:(NSError**)outError {
@@ -575,6 +732,7 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
   }
   _render->maxFrames = self.maximumFramesToRender;
   _render->scratch.assign(static_cast<size_t>(self.maximumFramesToRender) * 2, 0.0f);
+  if (_render->hasInput) _render->input.assign(_render->scratch.size(), 0.0f);
   _render->musicalContext = self.musicalContextBlock;
   _render->transportState = self.transportStateBlock;
   _render->midiOutput = self.MIDIOutputEventBlock;
@@ -637,21 +795,22 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
                             AudioBufferList* output, const AURenderEvent* realtimeEventListHead,
                             __unsafe_unretained AURenderPullInputBlock pullInputBlock)
                             AUD_PLUGIN_NONBLOCKING {
-    (void)actionFlags;
     (void)outputBusNumber;
-    (void)pullInputBlock;
     if (frames > state->maxFrames) return kAudioUnitErr_TooManyFramesToProcess;
     const uint64_t started = mach_absolute_time();
     Engine* engine = state->engine;
     state->numEvents = 0;
 
-    // What arrived from other threads: the editor's notes and the controls
-    // a host or a restored state moved, at the block's start.
-    EditorMidi midi{};
-    while (state->editorMidi.pop(midi)) {
-      state->add(midiEvent(midi.status, midi.data1, midi.data2, 0));
-      sendMidi(*state, midi, timestamp->mSampleTime);
-    }
+    // What arrived from other threads: the editor's notes at their frames, and
+    // the controls a host or a restored state moved, at the block's start.
+    state->editorMidi.take(
+        engine->samplePosition(), frames,
+        [state, timestamp](const EditorMidiMessage& midi, uint32_t offset) {
+          if (!midi.hostOnly) {
+            state->add(midiEvent(midi.status, midi.data1, midi.data2, offset));
+          }
+          sendMidi(*state, midi, timestamp->mSampleTime + offset);
+        });
     for (size_t i = 0; i < state->settings->controls.size(); ++i) {
       if (!state->controlDirty[i].exchange(false)) continue;
       const ShellControl& control = state->settings->controls[i];
@@ -727,7 +886,9 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
       transport.moving = (flags & AUHostTransportStateMoving) != 0;
       transport.cycling = (flags & AUHostTransportStateCycling) != 0;
     }
-    state->clock.advance(hostTransportOf(context, transport), frames, &state->segment);
+    const HostTransport hostTransport = hostTransportOf(context, transport);
+    state->clock.advance(hostTransport, frames, &state->segment);
+    engine->publishTransport(state->segment, hostTransport.playing);
     state->snapshot = AudTransportSnapshot{};
     state->snapshot.struct_size = sizeof(AudTransportSnapshot);
     state->snapshot.capabilities = AUD_TRANSPORT_CAP_TEMPO | AUD_TRANSPORT_CAP_SEEK |
@@ -744,6 +905,11 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
       engine->waitForPreset(kOfflineLoadMs);
     }
 
+    // Before the output is written: a host may use one buffer for both.
+    AudioUnitRenderActionFlags pullFlags = *actionFlags;
+    const float* const* inputs =
+        pullInput(*state, &pullFlags, timestamp, frames, pullInputBlock);
+
     float* channels[2];
     for (UInt32 c = 0; c < 2; ++c) {
       AudioBuffer& buffer = output->mBuffers[std::min<UInt32>(c, output->mNumberBuffers - 1)];
@@ -752,6 +918,7 @@ void sendMidi(const RenderState& state, const EditorMidi& midi,
       channels[c] = static_cast<float*>(buffer.mData);
     }
     EngineBlock block;
+    block.inputs = inputs;
     block.outputs = channels;
     block.channels = output->mNumberBuffers >= 2 ? 2 : 1;
     block.frames = frames;
