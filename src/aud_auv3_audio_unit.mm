@@ -199,6 +199,9 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   NSArray<NSString*>* _presetNames;
   NSArray<NSString*>* _presetIds;
   NSString* _editorSettings;
+  // What the host knows of the graph (main thread).
+  int32_t _toldLatency;
+  uint32_t _toldTail;
 }
 
 - (instancetype)initWithComponentDescription:(AudioComponentDescription)description
@@ -283,16 +286,17 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   // new values on the main thread.
   __weak AudAuv3AudioUnit* weakSelf = self;
   std::shared_ptr<std::atomic<bool>> alive = _alive;
-  _engine->setPresets(&_settings.presets, [weakSelf, alive](uint32_t index) {
+  _engine->setPresets(&_settings.presets, [weakSelf, alive](uint32_t) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (!alive->load()) return;
-      [weakSelf presetApplied:index];
+      if (alive->load()) [weakSelf requestedPresetApplied];
     });
   });
   [self observeEdits];
   if (!_settings.presets.empty()) {
     _engine->applyPreset(_settings.presets[_settings.defaultPreset], &error);
   }
+  _toldLatency = _engine->latency();
+  _toldTail = _engine->tail();
   self.maximumFramesToRender = kDefaultMaxFrames;
   logInfo(_settings.name + " is ready, content in " + content);
   return self;
@@ -321,9 +325,9 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
       if (alive->load()) [weakSelf graphEdited];
     });
   };
-  observer.hostParamSet = [weakSelf, alive](uint32_t id, float plain) {
+  observer.hostParamSet = [weakSelf, alive](uint32_t id, float) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (alive->load()) [weakSelf hostParameter:id wasSetTo:plain];
+      if (alive->load()) [weakSelf hostParameterWasSet:id];
     });
   };
   _engine->setEditObserver(_settings.params, std::move(observer));
@@ -332,15 +336,25 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
 // [main] The graph is another one: hosts that observe the state or the latency
 // learn of it.
 - (void)graphEdited {
-  for (NSString* key in @[ @"fullState", @"fullStateForDocument", @"latency", @"tailTime" ]) {
+  NSMutableArray<NSString*>* keys =
+      [NSMutableArray arrayWithObjects:@"fullState", @"fullStateForDocument", nil];
+  // Only a real change: a host may compute its delays anew for each.
+  const int32_t latency = _engine->latency();
+  const uint32_t tail = _engine->tail();
+  if (latency != _toldLatency) [keys addObject:@"latency"];
+  if (tail != _toldTail) [keys addObject:@"tailTime"];
+  _toldLatency = latency;
+  _toldTail = tail;
+  for (NSString* key in keys) {
     [self willChangeValueForKey:key];
     [self didChangeValueForKey:key];
   }
 }
 
-// [main] An edit set a parameter the host shows: the tree takes the value, which
-// the engine has already.
-- (void)hostParameter:(uint32_t)id wasSetTo:(float)value {
+// [main] An edit set a parameter the host shows: the tree takes the value the
+// engine has now, which may be that of a state restored meanwhile.
+- (void)hostParameterWasSet:(uint32_t)id {
+  const float value = _engine->value(id);
   _echo.store(true);
   [_tree parameterWithAddress:id].value = value;
   _echo.store(false);
@@ -473,6 +487,13 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     logError(error);
   }
   [self presetApplied:static_cast<uint32_t>(index)];
+}
+
+// [main] A preset the render thread asked for applied; the host may have
+// restored a state meanwhile.
+- (void)requestedPresetApplied {
+  const int32_t index = _preset.load();
+  if (index >= 0) [self presetApplied:static_cast<uint32_t>(index)];
 }
 
 // [main] A preset applied: the parameters, currentPreset and presetIndex
@@ -668,26 +689,19 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   }
   logInfo("The host restores the state: preset " + restored.preset + ", " +
           std::to_string(restored.editor.size()) + " bytes of the editor's settings");
-  // The graph first: the one an editor made, or that of the extension again.
-  if (!_engine->restoreGraph(restored.document, &error)) {
-    logError("The graph of the state does not load: " + error);
-    return;
-  }
-  // The preset next, its values after: the state's values are newer. A
-  // preset the extension no longer has keeps the one that plays. A graph of an
-  // editor holds what its preset set and what the editor made of it; there the
-  // preset is only named.
+  // The graph first: the one an editor made, or that of the extension with the
+  // preset; one the extension no longer has keeps the one that plays. Without
+  // the graph of the state, e.g. for a missing file, the rest of it still
+  // counts, and the engine keeps the graph for the project.
   const int32_t index = _settings.presetIndex(restored.preset);
-  if (index >= 0) {
-    if (restored.document.empty() &&
-        !_engine->applyPreset(_settings.presets[static_cast<size_t>(index)], &error)) {
-      logError(error);
-    }
-    _preset.store(index);
+  if (!_engine->restoreGraph(
+          restored.document, &error,
+          index < 0 ? nullptr : &_settings.presets[static_cast<size_t>(index)])) {
+    logError("The graph of the state does not load, the project keeps it: " + error);
   }
-  for (const auto& [id, plain] : restored.params) {
-    if (_engine->param(id) != nullptr) _engine->setParam(id, plain);
-  }
+  if (index >= 0) _preset.store(index);
+  // Its values after the preset: they are newer.
+  _engine->setParams(restored.params);
   for (const auto& [id, value] : restored.controls) {
     for (size_t i = 0; i < _settings.controls.size(); ++i) {
       if (_settings.controls[i].id != id) continue;
@@ -703,6 +717,8 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     if (std::isfinite(value)) [_tree parameterWithAddress:_settings.controls[i].paramId].value = value;
   }
   _echo.store(false);
+  _toldLatency = _engine->latency();
+  _toldTail = _engine->tail();
   [self willChangeValueForKey:@"latency"];
   [self didChangeValueForKey:@"latency"];
 }

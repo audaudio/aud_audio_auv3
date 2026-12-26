@@ -32,7 +32,9 @@ extern "C" {
 
 // .............................................................................
 // Receives a message of the unit as NUL-terminated UTF-8 JSON, which the
-// receiver frees with aud_auv3_editor_free.
+// receiver frees with aud_auv3_editor_free. It passes the text on and returns:
+// it is called under a lock, so that none is called any more once
+// aud_auv3_editor_disconnect returned, and calls no other function of these.
 typedef void (*AudAuv3EditorReceiver)(char* json);
 
 // .............................................................................

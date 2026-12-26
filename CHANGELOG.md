@@ -7,6 +7,11 @@
 - Let an editor change the graph of its unit
 - Find content in the container of the app group
 - Describe the graph of an editor and the music effect
+- Keep a graph that does not load in the project
+
+The rest of the state counts all the same
+Closing the connection of an editor waits for a message on its way
+The host hears of latency and tail only when they changed
 
 ## 1.0.1 - 2026-12-25
 

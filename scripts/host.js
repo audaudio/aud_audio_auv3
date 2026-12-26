@@ -33,14 +33,19 @@ function option(argv, name, fallback) {
   return at >= 0 && at + 1 < argv.length ? argv[at + 1] : fallback;
 }
 
-// Whether a Dart file of the example or of this package is newer than `file`.
+// Whether a Dart file of the example, of this package or of one it takes from a
+// folder next to it is newer than `file`.
 function isStale(file) {
   const newest = (directory) =>
     fs
       .readdirSync(directory, { recursive: true })
       .filter((name) => name.endsWith('.dart'))
       .map((name) => fs.statSync(path.join(directory, name)).mtimeMs);
-  const packages = [path.join(root, 'lib'), path.join(root, 'example', 'lib')];
+  const configPath = path.join(root, '.dart_tool', 'package_config.json');
+  const neighbors = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    .packages.filter((entry) => entry.rootUri.startsWith('../../'))
+    .map((entry) => path.join(root, '.dart_tool', entry.rootUri, 'lib'));
+  const packages = [path.join(root, 'lib'), path.join(root, 'example', 'lib'), ...neighbors];
   return Math.max(...packages.flatMap(newest)) > fs.statSync(file).mtimeMs;
 }
 

@@ -44,17 +44,20 @@ std::atomic<int64_t> nextInstance{1};
 // [any thread] Hands the editor of `instance` the `length` bytes of JSON at
 // `text` in memory it frees; nothing without a receiver.
 void sendTo(int64_t instance, const void* text, size_t length) {
-  AudAuv3EditorReceiver receiver = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(registryMutex());
-    const auto it = registry().find(instance);
-    if (it != registry().end()) receiver = it->second.receiver;
-  }
-  if (receiver == nullptr) return;
   char* copy = static_cast<char*>(std::malloc(length + 1));
   std::memcpy(copy, text, length);
   copy[length] = '\0';
-  receiver(copy);
+  {
+    // Called under the lock: once aud_auv3_editor_disconnect() returned, the
+    // editor frees its receiver. A receiver only passes the text on.
+    std::lock_guard<std::mutex> lock(registryMutex());
+    const auto it = registry().find(instance);
+    if (it != registry().end() && it->second.receiver != nullptr) {
+      it->second.receiver(copy);
+      return;
+    }
+  }
+  std::free(copy);
 }
 
 }  // namespace

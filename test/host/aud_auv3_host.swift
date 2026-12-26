@@ -273,6 +273,23 @@ func checkGraph() throws {
   }
   report("graphState", apart(a, b) == 0 && apart(b, c) == 0 && (b.map { abs($0) }.max() ?? 0) > 0.02,
          ["furthest": max(apart(a, b), apart(b, c)), "schema": shellState(state)["schema"] ?? 0])
+
+  // A graph this version cannot load, like one with a missing file: the rest of
+  // the state counts, and the project saved again still has the graph.
+  var strange = state ?? [:]
+  let known = strange["aud_state"] as? String ?? ""
+  let unknown = known.replacingOccurrences(of: "aud.graph.note_map", with: "aud.graph.no_such")
+  strange["aud_state"] = unknown
+  two.auAudioUnit.fullState = strange
+  wait(1) { false }
+  let kept = shellState(two.auAudioUnit.fullState)
+  let expected = shellState(strange)
+  let left = two.auAudioUnit.parameterTree?.allParameters
+    .first { $0.identifier == "out_master" }?.value ?? -1
+  report("projectKept",
+         unknown != known && abs(left - 0.25) < 1e-6
+           && NSDictionary(dictionary: kept).isEqual(to: expected),
+         ["volume": left])
 }
 
 func checkInput() throws {
