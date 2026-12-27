@@ -52,7 +52,7 @@ dependencies:
     git:
       url: git@github.com:audaudio/aud_audio_graph.git
       tag_pattern: "{{version}}"
-    version: ^1.4.0
+    version: ^1.5.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

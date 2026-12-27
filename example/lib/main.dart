@@ -119,6 +119,8 @@ class _EditorState extends State<_Editor> {
               appGroup: message.settings.substring(graphCheckSettings.length),
             ),
           );
+        } else if (message.settings == nodesCheckSettings) {
+          unawaited(runNodesCheck(_messages, widget.shell.send));
         } else {
           unawaited(_openGraph());
         }

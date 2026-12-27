@@ -154,17 +154,45 @@ func take(_ unit: AVAudioUnit) throws -> [Float] {
   return samples
 }
 
-func checkGraph() throws {
-  // The settings ask the editor for the changes.
+// Restores the state of the unit with other settings of its editor.
+func setEditorSettings(_ settings: String) throws {
   var full = au.fullState ?? [:]
   var shell = shellState(full)
-  let group = arguments.firstIndex(of: "--app-group").flatMap {
-    $0 + 1 < arguments.count ? arguments[$0 + 1] : nil
-  } ?? ""
-  shell["editor"] = "aud-graph-check:" + group
+  shell["editor"] = settings
   let text = try JSONSerialization.data(withJSONObject: shell)
   full["aud_state"] = String(data: text, encoding: .utf8)!
   au.fullState = full
+}
+
+// Shows the editor in a window until it left what it saw as its settings, and
+// for `rest` seconds more. Runs `before` and closes the window.
+func askEditor(rest: Double, before: () -> Void = {}) -> [String: Any] {
+  var controller: NSViewController?
+  au.requestViewController { controller = $0 }
+  wait(10) { controller != nil }
+  let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 640, height: 400),
+                        styleMask: [.titled], backing: .buffered, defer: false)
+  if let controller { window.contentViewController = controller }
+  window.orderFrontRegardless()
+  var seen: [String: Any] = [:]
+  wait(30) {
+    let left = shellState(au.fullState)["editor"] as? String ?? ""
+    seen = (try? JSONSerialization.jsonObject(with: Data(left.utf8))) as? [String: Any] ?? [:]
+    return seen["done"] != nil
+  }
+  wait(rest) { false }
+  before()
+  window.contentViewController = nil
+  window.close()
+  return seen
+}
+
+func checkGraph() throws {
+  // The settings ask the editor for the changes.
+  let group = arguments.firstIndex(of: "--app-group").flatMap {
+    $0 + 1 < arguments.count ? arguments[$0 + 1] : nil
+  } ?? ""
+  try setEditorSettings("aud-graph-check:" + group)
 
   let lock = NSLock()
   var sent: [(time: Int64, pitch: UInt8, on: Bool)] = []
@@ -202,26 +230,14 @@ func checkGraph() throws {
   audio.qualityOfService = .userInteractive
   audio.start()
 
-  var controller: NSViewController?
-  au.requestViewController { controller = $0 }
-  wait(10) { controller != nil }
-  let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 640, height: 400),
-                        styleMask: [.titled], backing: .buffered, defer: false)
-  if let controller { window.contentViewController = controller }
-  window.orderFrontRegardless()
-  var seen: [String: Any] = [:]
-  wait(30) {
-    let left = shellState(au.fullState)["editor"] as? String ?? ""
-    seen = (try? JSONSerialization.jsonObject(with: Data(left.utf8))) as? [String: Any] ?? [:]
-    return seen["done"] != nil
+  var state: [String: Any]?
+  let seen = askEditor(rest: 1.5) {
+    lock.lock()
+    stop = true
+    lock.unlock()
+    ended.wait()
+    state = au.fullState
   }
-  wait(1.5) { false }
-  lock.lock()
-  stop = true
-  lock.unlock()
-  ended.wait()
-  let state = au.fullState
-  window.close()
   live.close()
   report("graphEditor", seen["done"] != nil && seen["error"] == nil
            && seen["adoptedMs"] != nil && failedBlocks == 0, seen)
@@ -248,6 +264,17 @@ func checkGraph() throws {
   let nodes = (shellState(state)["document"] as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
   report("hostHears", abs(volume - 0.25) < 1e-6 && nodes.count == 5,
          ["volume": volume, "nodes": nodes.count])
+
+  // What the editor added for itself is not in the state, and the next editor
+  // does not find it.
+  let during = seen["nodes"] as? [String] ?? []
+  wait(1) { false }
+  try setEditorSettings("aud-nodes-check")
+  let after = askEditor(rest: 0)["nodes"] as? [String] ?? []
+  report("temporaryNode",
+         during.contains("only-tried") && after.count == 5 && !after.contains("only-tried")
+           && !nodes.contains { $0["id"] as? String == "only-tried" },
+         ["during": during, "after": after])
 
   // App, editor and unit see one file, and the state names its place only.
   if !group.isEmpty {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3 - 2026-12-27
+
+### Changed
+
+- Tell the host nothing of the temporary nodes of an editor
+
 ## 1.1.2 - 2026-12-26
 
 ## 1.1.1 - 2026-12-26
