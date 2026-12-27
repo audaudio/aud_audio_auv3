@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Tell the host nothing of the temporary nodes of an editor
+
+Check in the test host that they go with the view
+Co-Authored-By: Claude Opus 5.6 [noreply@anthropic.com](mailto:noreply@anthropic.com)
+
 ## 1.1.2 - 2026-12-26
 
 ## 1.1.1 - 2026-12-26
@@ -70,6 +79,7 @@
 
 - Lift the lock file to the newest resolvable versions
 
+
 ## 0.2.1 - 2026-10-26
 
 ### Changed
@@ -131,6 +141,7 @@
 - End a run whose instantiation fails; harden build-engine.js
 
 - Test audParamId with fixed vectors and document it in both READMEs
+
 
 ## 0.0.2 - 2026-10-08
 

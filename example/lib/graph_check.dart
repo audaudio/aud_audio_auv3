@@ -21,6 +21,10 @@ import 'voices.dart';
 /// the settings the editor leaves in the state. An app group may follow.
 const String graphCheckSettings = 'aud-graph-check:';
 
+/// The settings that make the editor leave the nodes it finds, to see what an
+/// editor before it has left.
+const String nodesCheckSettings = 'aud-nodes-check';
+
 const String _sharedArgument = '--aud-shared-check=';
 const String _sharedFile = 'shared-check.txt';
 
@@ -74,6 +78,16 @@ Future<void> runGraphCheck(
     seen['error'] = '$error';
   }
   send(AudShellSettings(jsonEncode({...seen, 'done': true})));
+}
+
+/// Leaves the names of the nodes of the unit as the settings of the editor.
+Future<void> runNodesCheck(
+  Stream<AudShellMessage> messages,
+  void Function(AudShellMessage message) send,
+) async {
+  final graph = await AudRemoteGraph.open(AudShellGraph.link(messages, send));
+  final nodes = [for (final node in graph.nodes) node.name];
+  send(AudShellSettings(jsonEncode({'nodes': nodes, 'done': true})));
 }
 
 Future<void> _change(
@@ -138,7 +152,14 @@ Future<void> _change(
   midi([0x80, 64, 0], 4800);
   midi([0x90, 65, 100], 9600, hostOnly: true);
   midi([0x80, 65, 0], 14400, hostOnly: true);
-  seen['nodes'] = [for (final node in graph.nodes) node.name];
+
+  // A node the editor needs for itself: it goes with its view and is in no state.
+  final tap = graph.createNode(
+    AudTap.typeId,
+    name: 'only-tried',
+    isTemporary: true,
+  );
   // The answer comes behind everything that was sent.
-  await graph.adopted(graph.transaction((tx) {}));
+  await graph.adopted(graph.transaction((tx) => tx.connect(voice, tap)));
+  seen['nodes'] = [for (final node in graph.nodes) node.name];
 }

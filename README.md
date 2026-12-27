@@ -68,6 +68,10 @@ final graph = await AudRemoteGraph.open(
 );
 ```
 
+A node it needs only for itself is created with `isTemporary: true`: it is not in
+`fullState`, the host does not hear of it, and it goes when the view closes, which
+the Dart code of the editor does not notice.
+
 The example (`example/`) is the unit "Aud Example" of the graph's own nodes, its
 container app for macOS and iOS and an editor with its presets and four keys.
 Two buttons add a voice to the graph of the unit and remove it

@@ -179,8 +179,6 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   std::unique_ptr<RenderState> _render;
   // The connected editor of version 4 or later.
   std::unique_ptr<GraphSession> _session;
-  // Whether -graphEdited waits for the main thread already.
-  std::shared_ptr<std::atomic<bool>> _editPending;
   AUAudioUnitBus* _inputBus;
   AUAudioUnitBusArray* _inputBusArray;
   std::atomic<int32_t> _preset;
@@ -239,7 +237,6 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   }
   _engine->setMemoryGuard(nullptr, int64_t{_settings.memoryReserveMB} << 20);
   _alive = std::make_shared<std::atomic<bool>>(true);
-  _editPending = std::make_shared<std::atomic<bool>>(false);
   _preset.store(static_cast<int32_t>(_settings.defaultPreset));
   _controlValues = std::make_unique<std::atomic<float>[]>(_settings.controls.size());
   _controlDirty = std::make_unique<std::atomic<bool>[]>(_settings.controls.size());
@@ -316,15 +313,20 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
 - (void)observeEdits {
   __weak AudAuv3AudioUnit* weakSelf = self;
   std::shared_ptr<std::atomic<bool>> alive = _alive;
-  std::shared_ptr<std::atomic<bool>> pending = _editPending;
-  EditObserver observer;
-  observer.edited = [weakSelf, alive, pending] {
-    if (pending->exchange(true)) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      pending->store(false);
-      if (alive->load()) [weakSelf graphEdited];
-    });
+  const auto onMainThread = [weakSelf, alive](NSArray<NSString*>* changed) {
+    const auto pending = std::make_shared<std::atomic<bool>>(false);
+    return [weakSelf, alive, pending, changed] {
+      if (pending->exchange(true)) return;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        pending->store(false);
+        if (alive->load()) [weakSelf graphEdited:changed];
+      });
+    };
   };
+  EditObserver observer;
+  observer.edited = onMainThread(@[ @"fullState", @"fullStateForDocument" ]);
+  // The host has nothing to save for them.
+  observer.temporarilyEdited = onMainThread(@[]);
   observer.hostParamSet = [weakSelf, alive](uint32_t id, float) {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (alive->load()) [weakSelf hostParameterWasSet:id];
@@ -333,11 +335,10 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   _engine->setEditObserver(_settings.params, std::move(observer));
 }
 
-// [main] The graph is another one: hosts that observe the state or the latency
-// learn of it.
-- (void)graphEdited {
-  NSMutableArray<NSString*>* keys =
-      [NSMutableArray arrayWithObjects:@"fullState", @"fullStateForDocument", nil];
+// [main] The graph is another one, and with it the properties `changed`: hosts
+// that observe them, the latency or the tail learn of it.
+- (void)graphEdited:(NSArray<NSString*>*)changed {
+  NSMutableArray<NSString*>* keys = [changed mutableCopy];
   // Only a real change: a host may compute its delays anew for each.
   const int32_t latency = _engine->latency();
   const uint32_t tail = _engine->tail();

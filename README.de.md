@@ -69,6 +69,10 @@ final graph = await AudRemoteGraph.open(
 );
 ```
 
+Einen Knoten, den er nur für sich braucht, legt er mit `isTemporary: true` an: Er
+steht nicht im `fullState`, der Host erfährt nichts von ihm, und er geht, wenn die
+Ansicht schließt, was der Dart-Code des Editors nicht bemerkt.
+
 Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen Knoten des
 Graphen, ihre Container-App für macOS und iOS und ein Editor mit ihren Presets
 und vier Tasten. Zwei Knöpfe ergänzen eine Stimme im Graphen der Unit und
