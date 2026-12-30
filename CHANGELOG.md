@@ -6,6 +6,10 @@
 
 - Add a trial unit for MIDI outputs and cables
 
+### Changed
+
+- Resolve the core with an editor that stays
+
 ## 1.1.3 - 2026-12-27
 
 ### Changed
