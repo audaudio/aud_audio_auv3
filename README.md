@@ -100,6 +100,9 @@ Audio capability. The unit then plays in an Audio Unit host.
 - Hosts give audio to a music effect only: with `inputs` 1 in `plugin.json` the
   unit is listed twice, as an instrument (`aumu`), whose input is silent, and as
   a music effect (`aumf`)
+- The unit has the one MIDI output "MIDI Out": it passes over `midiPorts`,
+  `remoteInput` and `editorLifetime` of `plugin.json`, and its editor ends with its
+  view
 
 ## Documentation
 
@@ -127,6 +130,10 @@ Audio capability. The unit then plays in an Audio Unit host.
   (macOS arm64, iOS, the simulator), the extension's `Info.plist` and an
   xcconfig for an app's extension target, which holds no code of its own.
 - Dart (`lib/`): `AudAuv3Shell`, the editor's end of the protocol.
+- The trial unit (`test/trial`): no part of the shell, but an instrument that writes
+  down what a host does with 64 named MIDI outputs and two virtual MIDI cables, in the
+  unified log under `com.example.audAudioAuv3PortTrial`. `host.js --trial` builds and
+  registers it as "Aud Port Trial".
 
 ## Status
 
@@ -155,6 +162,7 @@ changes and the audio input; `--validate` runs `auval` too, for both types,
 `--play <seconds>` plays live in the realtime mode. `--app-group` checks that
 app, editor and unit read one file at `shared:`; the group starts with the team
 of the identity. The extension does not start with an ad hoc signature.
+`host.js --trial --sign "<identity>"` does the same with the trial unit alone.
 
 ## License
 

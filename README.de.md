@@ -104,6 +104,9 @@ Fähigkeit Inter-App Audio. Die Unit spielt dann in einem Audio-Unit-Host.
   still ist, und als Musik-Effekt (`aumf`)
 - Ein von einem Editor geänderter Graph steht mit seinem Dokument in `fullState`;
   Units vor 1.1.0 lehnen diesen Zustand ab
+- Die Unit hat den einen MIDI-Ausgang „MIDI Out“: `midiPorts`, `remoteInput` und
+  `editorLifetime` aus `plugin.json` übergeht sie, und ihr Editor endet mit seiner
+  Ansicht
 
 ## Dokumentation
 
@@ -131,6 +134,10 @@ Fähigkeit Inter-App Audio. Die Unit spielt dann in einem Audio-Unit-Host.
   Erweiterung und eine xcconfig für das Erweiterungs-Target einer App, das
   keinen eigenen Code enthält.
 - Dart (`lib/`): `AudAuv3Shell`, das Ende des Protokolls im Editor.
+- Die Versuchs-Unit (`test/trial`): kein Teil der Shell, sondern ein Instrument, das im
+  Unified Log unter `com.example.audAudioAuv3PortTrial` aufschreibt, was ein Host mit
+  64 benannten MIDI-Ausgängen und zwei virtuellen MIDI-Kabeln tut. `host.js --trial`
+  baut und registriert sie als „Aud Port Trial“.
 
 ## Status
 
@@ -161,6 +168,7 @@ macOS, registriert sie und startet den Test-Host
 eigenen Prozesses lädt: Presets, Rendering, Zustand, zwei Instanzen,
 Echtzeit-Blöcke, der MIDI-Ausgang und der Editor; `--validate` startet
 zusätzlich `auval`, `--play <seconds>` spielt live im Echtzeit-Modus.
+`host.js --trial --sign "<identity>"` tut dasselbe mit der Versuchs-Unit allein.
 
 ## Lizenz
 

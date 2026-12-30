@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.4 - 2026-12-30
+
+### Added
+
+- Add a trial unit for MIDI outputs and cables
+
+### Changed
+
+- Resolve the core with an editor that stays
+
 ## 1.1.3 - 2026-12-27
 
 ### Changed

@@ -13,6 +13,11 @@
 //
 //   node scripts/host.js [--sign <identity>] [--presets n] [--validate]
 //     [--editor seconds] [--play seconds] [--skip-build] [--app-group <id>]
+//   node scripts/host.js --trial --sign <identity>
+//
+// --trial does the same with the unit of test/trial instead of the shell and checks
+// its MIDI outputs and cables. The unit stays registered under the name "Aud Port
+// Trial", so that a host can be looked at with it.
 //
 // --app-group signs the app and its extension for an app group of the team of
 // the identity, <team>.<name>, and checks that both read one file there.
@@ -23,7 +28,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { root, core, buildDir, readConfig, componentTypes, build, parseArgs } = require('./build-plugin.js');
+const {
+  root,
+  core,
+  buildDir,
+  readConfig,
+  componentTypes,
+  build,
+  parseArgs,
+  trialConfig,
+} = require('./build-plugin.js');
 
 const lsregister =
   '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
@@ -79,15 +93,20 @@ async function main() {
   const argv = process.argv.slice(2);
   const sign = option(argv, '--sign', '-');
   const appGroup = option(argv, '--app-group');
-  const config = readConfig(path.join(root, 'example', 'plugin', 'plugin.json'));
-  const app = path.join(root, 'build', 'auv3', 'example', 'aud_audio_auv3_example.app');
+  const isTrial = argv.includes('--trial');
+  const config = readConfig(
+    isTrial ? trialConfig : path.join(root, 'example', 'plugin', 'plugin.json'),
+  );
+  const out = path.join(root, 'build', isTrial ? 'auv3-trial' : 'auv3');
+  const app = path.join(out, 'example', 'aud_audio_auv3_example.app');
   if (!argv.includes('--skip-build')) {
     core.removePath(app);
     fs.mkdirSync(path.dirname(app), { recursive: true });
     core.run('ditto', [exampleApp(), app]);
-    renameFor(sign, app);
+    renameFor(isTrial ? `trial ${sign}` : sign, app);
     const group = appGroup ? ['--app-group', appGroup] : [];
-    await build(parseArgs(['--appex', '--app', app, '--sign', sign, ...group]));
+    const trial = isTrial ? ['--trial'] : [];
+    await build(parseArgs([...trial, '--out', out, '--appex', '--app', app, '--sign', sign, ...group]));
   }
   // The app leaves a file for the unit in the folder both share.
   if (appGroup) {
@@ -110,6 +129,7 @@ async function main() {
   const types = componentTypes(config);
   const type = types[0];
   const checks = (more) => spawnSync(host, more, { stdio: 'inherit' }).status === 0;
+  if (isTrial) process.exit(checks([type, subtype, manufacturer, '--trial']) ? 0 : 1);
   const started = new Date(Date.now() - 1000);
   const args = [type, subtype, manufacturer, '--presets', option(argv, '--presets', '1000'), '--editor', option(argv, '--editor', '1')];
   if (option(argv, '--play')) args.push('--play', option(argv, '--play'));

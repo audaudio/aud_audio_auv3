@@ -14,7 +14,10 @@
 //
 //   aud_auv3_host <type> <subtype> <manufacturer> [--presets n]
 //     [--editor seconds] [--snapshot <png>] [--tap x,y] [--play seconds]
-//     [--graph [--app-group <id>]] [--input]
+//     [--graph [--app-group <id>]] [--input] [--trial]
+//
+// --trial runs only the checks of the unit of test/trial: the names of its MIDI
+// outputs, a note at every output, other names, and an event at each of its cables.
 //
 // --graph runs only the checks of a graph that changes: the example's editor
 // builds a voice while blocks of 128 frames render at the pace of the clock,
@@ -356,6 +359,66 @@ func checkInput() throws {
   engine.stop()
   report("input", au.inputBusses.count == 1 && furthest < 1e-4,
          ["furthest": furthest, "inputs": au.inputBusses.count])
+}
+
+func checkTrial() throws {
+  let names = ["MIDI Out"] + (1...64).map { "Port \($0)" }
+  report("trialOutputs", au.midiOutputNames == names && au.virtualMIDICableCount == 2,
+         ["outputs": au.midiOutputNames.count, "cables": au.virtualMIDICableCount])
+  report("trialTail", au.tailTime == 86400, ["seconds": au.tailTime])
+
+  let lock = NSLock()
+  var pitches: [Int: Set<UInt8>] = [:]
+  au.midiOutputEventBlock = { _, cable, length, bytes in
+    if length == 3 && bytes[0] & 0xF0 == 0x90 {
+      let pitch = bytes[1]
+      lock.lock()
+      pitches[Int(cable), default: []].insert(pitch)
+      lock.unlock()
+    }
+    return noErr
+  }
+  let parameters = au.parameterTree?.allParameters ?? []
+  func parameter(_ identifier: String) -> AUParameter? {
+    parameters.first { $0.identifier == identifier }
+  }
+  parameter("notes")?.value = 1
+  wait(0.5) { false }
+  let renderer = try Renderer([unit], frames: 512, mode: .realtime)
+  for _ in 0..<190 {  // 2 s
+    _ = renderer.renderLive(512)
+    usleep(1000)
+  }
+  wait(1) { false }
+  lock.lock()
+  let heard = pitches
+  lock.unlock()
+  report("trialNotes", heard.count == 65 && heard.allSatisfy { $0.value == [UInt8(35 + $0.key)] },
+         ["outputs": heard.count])
+
+  // Whether the new names are told across the process, as a host needs it.
+  var told = 0
+  let observer = au.observe(\.midiOutputNames) { _, _ in told += 1 }
+  parameter("names")?.value = 1
+  wait(3) { told > 0 }
+  observer.invalidate()
+  report("trialNames", au.midiOutputNames.count == 65 && au.midiOutputNames[1] == "Node 1",
+         ["told": told, "second": au.midiOutputNames.dropFirst().first ?? ""])
+
+  var cables: [Int] = []
+  for cable: UInt8 in 0..<2 {
+    au.scheduleMIDIEventBlock?(AUEventSampleTimeImmediate, cable, 3, [0x90, 60, 100])
+    for _ in 0..<10 { _ = renderer.renderLive(512) }
+    wait(0.5) { false }
+    cables.append(Int(parameter("heard")?.value ?? -1) - 1)
+  }
+  renderer.close()
+  report("trialCables", cables == [0, 1], ["heardAt": cables])
+}
+
+if arguments.contains("--trial") {
+  do { try checkTrial() } catch { report("render", false, ["error": "\(error)"]) }
+  exit(failed ? 1 : 0)
 }
 
 if arguments.contains("--graph") || arguments.contains("--input") {
