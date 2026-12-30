@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "Aud Port Trial",
+  "vendor": "audaudio",
+  "version": "1.0.0",
+  "bundleId": "com.example.audAudioAuv3PortTrial",
+  "packages": [],
+  "auv3": {
+    "type": "aumu",
+    "subtype": "APtr",
+    "manufacturer": "Demo",
+    "description": "Shows what a host does with MIDI outputs and cables",
+    "tags": ["Synthesizer"]
+  }
+}
