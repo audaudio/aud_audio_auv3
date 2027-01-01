@@ -425,7 +425,7 @@ func portNames(_ state: [String: Any]?) -> [String]? {
 func checkPorts() throws {
   let remoteMessages = 200
   let echoFrames: Int64 = 9600
-  let defaults = (1...64).map { "Port \($0)" }
+  let defaults = (1...64).map { String(format: "Port %02d", $0) }
   let given = (1...64).map { $0 == 33 ? "Bässe 🎹" : "Out \($0)" }
   report("portList", au.midiOutputNames == ["MIDI Out"] + defaults && au.virtualMIDICableCount == 2,
          ["outputs": au.midiOutputNames.count, "cables": au.virtualMIDICableCount])
@@ -606,7 +606,7 @@ func checkPorts() throws {
   strange["aud_state"] = String(data: try JSONSerialization.data(withJSONObject: shell), encoding: .utf8)!
   other.fullState = strange
   wait(3) { heard > 2 }
-  report("portStateShort", other.midiOutputNames == ["MIDI Out", "A", "Port 2", "C"] + defaults.dropFirst(3),
+  report("portStateShort", other.midiOutputNames == ["MIDI Out", "A", "Port 02", "C"] + defaults.dropFirst(3),
          ["fourth": other.midiOutputNames[4]])
 }
 

@@ -100,10 +100,10 @@ void main() {
     );
     expect(find.text('Nothing at the second input yet'), findsOneWidget);
 
-    await tester.tap(find.text('Name them "Voice 1", ...'));
+    await tester.tap(find.text('Name them "Voice 01", ...'));
     await tester.pump();
-    expect((sent.single as AudShellPortNames).names, ['Voice 1', 'Voice 2']);
-    expect(find.text('Name them "Pad 1", ...'), findsOneWidget);
+    expect((sent.single as AudShellPortNames).names, ['Voice 01', 'Voice 02']);
+    expect(find.text('Name them "Pad 01", ...'), findsOneWidget);
 
     sent.clear();
     messages.add(transport(0.5));

@@ -130,7 +130,9 @@ class _PortButtonsState extends State<PortButtons> {
     setState(() => _nextName = (_nextName + 1) % _names.length);
     widget.send(
       AudShellPortNames([
-        for (var port = 1; port <= widget.outputs; port++) '$name $port',
+        // A host may sort the names.
+        for (var port = 1; port <= widget.outputs; port++)
+          '$name ${'$port'.padLeft(2, '0')}',
       ]),
     );
   }
@@ -151,7 +153,7 @@ class _PortButtonsState extends State<PortButtons> {
           ),
           GestureDetector(
             onTap: _rename,
-            child: Box(label: 'Name them "${_names[_nextName]} 1", ...'),
+            child: Box(label: 'Name them "${_names[_nextName]} 01", ...'),
           ),
         ],
       ),

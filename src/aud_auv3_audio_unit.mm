@@ -668,7 +668,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   for (const std::string& name : _ports->names()) {
     // An array takes no nil, should a name be no text.
     [names addObject:@(name.c_str())
-                         ?: @(Ports::defaultName(static_cast<uint32_t>(names.count)).c_str())];
+                         ?: @(_ports->defaultName(static_cast<uint32_t>(names.count)).c_str())];
   }
   return names;
 }

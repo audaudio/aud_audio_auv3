@@ -120,7 +120,7 @@ same for macOS without Xcode, for the package's tests.
 changes at their sample offsets, the host's musical context and transport
 state, offline rendering that waits for a preset to load.
 
-With `midiPorts` `MIDIOutputNames` lists "MIDI Out" and the further outputs, "Port 1"
+With `midiPorts` `MIDIOutputNames` lists "MIDI Out" and the further outputs, "Port 01"
 and so on until the editor names them. An output is the virtual cable of the MIDI the
 unit hands to the host's MIDI output block. New names go out through key-value
 observing, and the state keeps them. With `remoteInput` the unit has two virtual MIDI

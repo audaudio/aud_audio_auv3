@@ -6,6 +6,7 @@
 
 - Give a unit named MIDI outputs and a second MIDI input
 - Ask for no smaller MIDI buffer than the default
+- Give the default names of the outputs two digits
 
 ## 1.1.4 - 2026-12-30
 

@@ -19,7 +19,7 @@ found in the LICENSE file in the root of this package.
 
 ## Strategy
 
-- The core, `aud_audio_plugin` 1.7.0, already holds the names, the times, the held
+- The core, `aud_audio_plugin` 1.8.0, already holds the names, the times, the held
   notes and the rules of several sources. The unit adds what is Apple's: cables,
   key-value observing, the MIDI buffer of the host
 - An output is a number: it is the port of a message of the editor and the virtual

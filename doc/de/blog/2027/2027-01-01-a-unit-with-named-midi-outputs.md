@@ -19,7 +19,7 @@ found in the LICENSE file in the root of this package.
 
 ## Strategie
 
-- Der Kern, `aud_audio_plugin` 1.7.0, hält die Namen, die Zeiten, die gehaltenen Noten
+- Der Kern, `aud_audio_plugin` 1.8.0, hält die Namen, die Zeiten, die gehaltenen Noten
   und die Regeln für mehrere Quellen schon. Die Unit ergänzt, was von Apple kommt:
   Kabel, Key-Value-Observing und den MIDI-Puffer des Hosts
 - Ein Ausgang ist eine Nummer: Sie ist der Port einer Meldung des Editors und das
