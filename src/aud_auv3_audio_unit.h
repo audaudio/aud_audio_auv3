@@ -36,7 +36,9 @@
 //   is the cable of what leaves there, from 1 on behind "MIDI Out". The editor
 //   names them; MIDIOutputNames is KVO-observable on the main thread and also
 //   changes with a state that holds other names. What a block sends beyond the
-//   buffer of the host leaves with the next one.
+//   buffer of the host leaves with the next one, and sounds with it.
+// - Tail: that of the graph, also with ports. The hosts looked at render a
+//   silent unit with any tail.
 // - Second MIDI input: with `remoteInput` in plugin.json the unit has two
 //   virtual MIDI cables. What arrives at cable 1 reaches the editor with its
 //   sample position, never the graph. A unit cannot tell the host its name.

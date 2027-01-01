@@ -5,6 +5,7 @@
 ### Changed
 
 - Give a unit named MIDI outputs and a second MIDI input
+- Ask for no smaller MIDI buffer than the default
 
 ## 1.1.4 - 2026-12-30
 

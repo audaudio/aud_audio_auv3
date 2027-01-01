@@ -127,8 +127,12 @@ observing, and the state keeps them. With `remoteInput` the unit has two virtual
 cables in: cable 0 plays the graph, cable 1 reaches the editor. An Audio Unit has no
 place for the name of an input, so the text only says that there is one.
 
-The MIDI buffer of a host holds 341 messages a block by default. A unit with further
-outputs asks for 16 per output; what finds no room leaves with the next block.
+The MIDI buffer of a host took 341 messages a block by default when it was measured. A
+unit with many outputs asks for more, 16 per output; what finds no room leaves with the
+next block, and a note that plays the graph as well sounds with it.
+
+The tail a unit reports is that of its graph, also with ports: Logic Pro and Loopy Pro
+render a silent unit with any tail. A host that stops a silent one stops its outputs too.
 
 ## The editor
 

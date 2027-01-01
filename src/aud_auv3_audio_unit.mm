@@ -34,7 +34,7 @@ constexpr AUAudioFrameCount kDefaultMaxFrames = 4096;
 constexpr uint32_t kMaxEvents = 1024;
 
 // The MIDI messages a host's buffer should hold per output and block for a unit
-// with further outputs; by default it holds 341 for all of them.
+// with further outputs, if that is more than the default for all of them.
 constexpr NSInteger kOutputMessagesPerBlock = 16;
 
 // How long an offline block waits at most for a preset to load.
@@ -297,7 +297,9 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   _render->editorMidi.prepare(_settings.midiPorts);
   _ports = std::make_unique<Ports>(_settings.midiPorts);
   if (_settings.midiPorts > 0) {
-    self.MIDIOutputBufferSizeHint = kOutputMessagesPerBlock * (1 + _settings.midiPorts);
+    self.MIDIOutputBufferSizeHint =
+        std::max<NSInteger>(self.MIDIOutputBufferSizeHint,
+                            kOutputMessagesPerBlock * (1 + _settings.midiPorts));
   }
 
   // A preset applied on the engine's control thread: the host hears the
