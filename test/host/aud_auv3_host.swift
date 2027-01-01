@@ -16,8 +16,10 @@
 //     [--editor seconds] [--snapshot <png>] [--tap x,y] [--play seconds]
 //     [--graph [--app-group <id>]] [--input] [--ports [--lists]] [--trial]
 //
-// --trial runs only the checks of the unit of test/trial: the names of its MIDI
-// outputs, a note at every output, other names, and an event at each of its cables.
+// --trial runs only the checks of a unit of test/trial. Of the instrument: the names of
+// its MIDI outputs, a note at every output, other names, and an event at each of its
+// cables. Of the music effect: the names of its audio inputs, the level of those that are
+// switched on, and the frames after which its note comes back at one of them.
 //
 // --graph runs only the checks of a graph that changes: the example's editor
 // builds a voice while blocks of 128 frames render at the pace of the clock,
@@ -649,6 +651,120 @@ func checkInput() throws {
          ["furthest": furthest, "inputs": au.inputBusses.count])
 }
 
+// A host of the bare unit, which feeds its audio inputs: blocks one after the other as
+// fast as they come, each input filled by `feed` with the samples of a frame, null for
+// one without audio.
+final class InputHost {
+  typealias Feed = (_ input: Int, _ frame: Int64) -> (Float, Float)?
+  let au: AUAudioUnit
+  let frames: AUAudioFrameCount
+  private let render: AURenderBlock
+  private let output: AVAudioPCMBuffer
+  private(set) var position: Int64 = 0
+  // The inputs the unit pulled, from 1, and the left channel it gave.
+  private(set) var pulled: Set<Int> = []
+  private(set) var samples: [Float] = []
+  private(set) var failedBlocks = 0
+
+  // Switches the inputs `on` on, from 1, and the others off.
+  init(_ au: AUAudioUnit, on: Set<Int>, frames: AUAudioFrameCount = 480) throws {
+    self.au = au
+    self.frames = frames
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    au.maximumFramesToRender = frames
+    try au.outputBusses[0].setFormat(format)
+    for input in 1...au.inputBusses.count {
+      let bus = au.inputBusses[input - 1]
+      if on.contains(input) { try bus.setFormat(format) }
+      bus.isEnabled = on.contains(input)
+    }
+    try au.allocateRenderResources()
+    render = au.renderBlock
+    output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+    output.frameLength = frames
+  }
+
+  func run(_ blocks: Int, feed: @escaping Feed) {
+    for _ in 0..<blocks {
+      var flags: AudioUnitRenderActionFlags = []
+      var stamp = AudioTimeStamp()
+      stamp.mFlags = .sampleTimeValid
+      stamp.mSampleTime = Double(position)
+      let start = position
+      let status = render(&flags, &stamp, frames, 0, output.mutableAudioBufferList) {
+        [self] _, _, count, input, list in
+        pulled.insert(input + 1)
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        for i in 0..<Int(count) {
+          guard let (left, right) = feed(input + 1, start + Int64(i)) else {
+            return kAudioUnitErr_NoConnection
+          }
+          for (c, buffer) in buffers.enumerated() {
+            buffer.mData?.assumingMemoryBound(to: Float.self)[i] = c == 0 ? left : right
+          }
+        }
+        return noErr
+      }
+      if status != noErr { failedBlocks += 1 }
+      samples.append(contentsOf: UnsafeBufferPointer(start: output.floatChannelData![0], count: Int(frames)))
+      position += Int64(frames)
+    }
+  }
+
+  func close() { au.deallocateRenderResources() }
+}
+
+func inputNames(_ count: Int) -> [String] {
+  (1...count).map { String(format: "Input %02d", $0) }
+}
+
+func checkInputTrial() throws {
+  let names = (0..<au.inputBusses.count).map { au.inputBusses[$0].name ?? "" }
+  let atFirst = (0..<au.inputBusses.count).filter { au.inputBusses[$0].isEnabled }.map { $0 + 1 }
+  report("trialInputs", names == inputNames(16) && au.midiOutputNames == ["MIDI Out"],
+         ["names": names, "enabledAtFirst": atFirst])
+
+  // A tone at input 2, a quiet one at input 1, and at input 5 the note of the unit, which
+  // comes back as a tone 1,200 frames later. Input 9 is on and gets nothing.
+  let lock = NSLock()
+  var notes: [Int64] = []
+  au.midiOutputEventBlock = { time, cable, length, bytes in
+    if cable == 0 && length == 3 && bytes[0] == 0x90 {
+      lock.lock()
+      notes.append(time)
+      lock.unlock()
+    }
+    return noErr
+  }
+  let host = try InputHost(au, on: [1, 2, 5, 9])
+  host.run(250) { input, frame in  // 2.5 s
+    switch input {
+    case 1: return (0.01, 0.01)
+    case 2: return (0.1, 0.1)
+    case 5:
+      lock.lock()
+      defer { lock.unlock() }
+      let isSounding = notes.contains { frame >= $0 + 1200 && frame < $0 + 6000 }
+      return isSounding ? (0.5, 0.5) : (0, 0)
+    default: return nil
+    }
+  }
+  wait(1.5) { false }
+  let parameters = au.parameterTree?.allParameters ?? []
+  let value = { (identifier: String) -> Float in
+    parameters.first { $0.identifier == identifier }?.value ?? -1000
+  }
+  let levels = (1...16).map { value("level\($0)") }
+  let delays = (1...16).map { value("delay\($0)") }
+  let isLevel = abs(levels[0] + 40) < 0.1 && abs(levels[1] + 20) < 0.1
+    && levels.dropFirst(5).allSatisfy { $0 == -120 }
+  report("trialLevels", isLevel && host.failedBlocks == 0,
+         ["levels": levels, "pulled": host.pulled.sorted(), "failed": host.failedBlocks])
+  report("trialDelay", delays[4] == 1200 && notes.count == 3 && delays[8] == -1,
+         ["delays": delays, "notes": notes])
+  host.close()
+}
+
 func checkTrial() throws {
   let names = ["MIDI Out"] + (1...64).map { "Port \($0)" }
   report("trialOutputs", au.midiOutputNames == names && au.virtualMIDICableCount == 2,
@@ -705,7 +821,13 @@ func checkTrial() throws {
 }
 
 if arguments.contains("--trial") {
-  do { try checkTrial() } catch { report("render", false, ["error": "\(error)"]) }
+  do {
+    if description.componentType == kAudioUnitType_MusicEffect {
+      try checkInputTrial()
+    } else {
+      try checkTrial()
+    }
+  } catch { report("render", false, ["error": "\(error)"]) }
   exit(failed ? 1 : 0)
 }
 

@@ -14,14 +14,15 @@
 //   node scripts/host.js [--sign <identity>] [--presets n] [--validate]
 //     [--editor seconds] [--play seconds] [--skip-build] [--app-group <id>]
 //   node scripts/host.js --ports --sign <identity> [--validate]
-//   node scripts/host.js --trial --sign <identity>
+//   node scripts/host.js --trial --sign <identity> [--validate]
 //
 // --ports does the same with the example as example/plugin/plugin-ports.json configures
 // it, with 64 MIDI outputs behind "MIDI Out" and a second MIDI input, and checks these.
 //
-// --trial does the same with the unit of test/trial instead of the shell and checks
-// its MIDI outputs and cables. The unit stays registered under the name "Aud Port
-// Trial", so that a host can be looked at with it.
+// --trial does the same with the units of test/trial instead of the shell and checks the
+// MIDI outputs and cables of the one and the audio inputs of the other. They stay
+// registered as "Aud Port Trial" and "Aud Input Trial", so that a host can be looked at
+// with them.
 //
 // --app-group signs the app and its extension for an app group of the team of
 // the identity, <team>.<name>, and checks that both read one file there.
@@ -37,7 +38,7 @@ const {
   core,
   buildDir,
   readConfig,
-  componentTypes,
+  unitsOf,
   build,
   parseArgs,
   trialConfig,
@@ -104,14 +105,13 @@ function variantOf(argv) {
   return { name: '', config: path.join(configs, 'plugin.json') };
 }
 
-// Runs Apple's auval on the unit of `config` as each of `types`; false when one fails.
-function validate(config, types) {
+// Runs Apple's auval on each of `units`; false when one fails.
+function validate(units) {
   let isValid = true;
-  for (const type of types) {
-    const { subtype, manufacturer } = config.auv3;
+  for (const { type, subtype, manufacturer } of units) {
     const auval = spawnSync('auval', ['-strict', '-v', type, subtype, manufacturer], { encoding: 'utf8' });
     const passed = /AU VALIDATION SUCCEEDED/.test(auval.stdout);
-    console.log(JSON.stringify({ check: 'auval', type, ok: passed }));
+    console.log(JSON.stringify({ check: 'auval', type, subtype, ok: passed }));
     if (passed) continue;
     console.log(auval.stdout.split('\n').filter((line) => /FAIL|ERROR|WARNING/i.test(line)).join('\n'));
     isValid = false;
@@ -153,9 +153,8 @@ async function main() {
     fs.mkdirSync(buildDir, { recursive: true });
     core.run('swiftc', ['-O', '-o', host, source]);
   }
-  const { subtype, manufacturer } = config.auv3;
-  const types = componentTypes(config);
-  const type = types[0];
+  const units = unitsOf(config);
+  const { type, subtype, manufacturer } = units[0];
   const checks = (more) => spawnSync(host, more, { stdio: 'inherit' }).status === 0;
   if (variant.name) {
     let passed = checks([type, subtype, manufacturer, `--${variant.name}`]);
@@ -163,7 +162,12 @@ async function main() {
     if (variant.name === 'ports' && !checks([type, subtype, manufacturer, '--ports', '--lists'])) {
       passed = false;
     }
-    if (argv.includes('--validate') && !validate(config, types)) passed = false;
+    if (variant.name === 'trial') {
+      for (const unit of units.slice(1)) {
+        if (!checks([unit.type, unit.subtype, unit.manufacturer, '--trial'])) passed = false;
+      }
+    }
+    if (argv.includes('--validate') && !validate(units)) passed = false;
     process.exit(passed ? 0 : 1);
   }
   const started = new Date(Date.now() - 1000);
@@ -175,7 +179,7 @@ async function main() {
   if (config.auv3.editorEntrypoint && !checks([type, subtype, manufacturer, '--graph', ...(appGroup ? ['--app-group', appGroup] : [])])) {
     failed = true;
   }
-  if (types.includes('aumf') && !checks(['aumf', subtype, manufacturer, '--input'])) failed = true;
+  if (units.some((unit) => unit.type === 'aumf') && !checks(['aumf', subtype, manufacturer, '--input'])) failed = true;
   // The editor said hello: its Dart code ran inside the extension and
   // reached the unit through dart:ffi; the unit logs it (info level).
   if (config.auv3.editorEntrypoint) {
@@ -193,7 +197,7 @@ async function main() {
     console.log(JSON.stringify({ check: 'editorHello', ok: Boolean(hello), line: hello?.replace(/^.*\] /, '') ?? '' }));
     if (!hello) failed = true;
   }
-  if (argv.includes('--validate') && !validate(config, types)) failed = true;
+  if (argv.includes('--validate') && !validate(units)) failed = true;
   if (failed) process.exit(1);
 }
 

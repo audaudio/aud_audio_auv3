@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add a trial unit for audio inputs
+
+Put two trial units into one extension
+Show the switches and the log of a trial unit in its view
+Write the log of the trial units into a file as well
+
 ## 1.2.0 - 2027-01-01
 
 ### Changed
@@ -94,6 +104,7 @@
 
 - Lift the lock file to the newest resolvable versions
 
+
 ## 0.2.1 - 2026-10-26
 
 ### Changed
@@ -155,6 +166,7 @@
 - End a run whose instantiation fails; harden build-engine.js
 
 - Test audParamId with fixed vectors and document it in both READMEs
+
 
 ## 0.0.2 - 2026-10-08
 

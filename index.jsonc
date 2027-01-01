@@ -11,7 +11,7 @@
     "AUv3 shell (S20, plugin-011) on the shared core of aud_audio_plugin: parameters, factory presets, fullState, host MIDI 1.0 and UMP, the editor's notes as MIDI output, up to 255 further named MIDI outputs, a second MIDI input for the editor, musical context and transport, offline rendering, sample cache budget per platform",
     "Editor that changes the graph of its unit while the host plays, the edited graph in fullState, a music effect (aumf) with an input beside the instrument, transport and timed MIDI for the editor; its temporary nodes are not told to the host",
     "Editor inside the extension (plugin-012): the app's Flutter code at an entry point, FlutterEngineGroup on iOS, the shell protocol through dart:ffi (AudAuv3Shell)",
-    "Build of a static library per platform, the extension's Info.plist and an xcconfig for an app's extension target without code; example app for macOS and iOS, test host, auval, trial unit that logs what a host does with MIDI outputs and cables"
+    "Build of a static library per platform, the extension's Info.plist and an xcconfig for an app's extension target without code; example app for macOS and iOS, test host, auval, trial units that log what a host does with MIDI outputs and cables and with sixteen audio inputs"
   ],
   "interfaces": {
     "uses": {

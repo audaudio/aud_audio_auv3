@@ -160,10 +160,14 @@ another key, the other gives the outputs new names.
   (macOS arm64, iOS, the simulator), the extension's `Info.plist` and an
   xcconfig for an app's extension target, which holds no code of its own.
 - Dart (`lib/`): `AudAuv3Shell`, the editor's end of the protocol.
-- The trial unit (`test/trial`): no part of the shell, but an instrument that writes
-  down what a host does with 64 named MIDI outputs and two virtual MIDI cables, in the
-  unified log under `com.example.audAudioAuv3PortTrial`. `host.js --trial` builds and
-  registers it as "Aud Port Trial".
+- The trial units (`test/trial`): no part of the shell, but two units in one extension
+  that write down what a host does. "Aud Port Trial" is an instrument with 64 named
+  MIDI outputs and two virtual MIDI cables. "Aud Input Trial" is a music effect with
+  sixteen stereo inputs, which shows which of them a host switches on, what it delivers
+  there, and how many frames after a note the instrument it plays comes back. Their
+  view has their switches and the log, which also goes to the unified log under
+  `com.example.audAudioAuv3Trial` and into `trial.log` in the documents of the
+  extension. `host.js --trial` builds and registers them.
 
 ## Status
 
@@ -195,7 +199,8 @@ of the identity. The extension does not start with an ad hoc signature.
 `host.js --ports --sign "<identity>" --validate` does the same with "Aud Example
 Ports" and checks the outputs, their names, the state and the second input, once in
 MIDI bytes and once in MIDI event lists. `host.js --trial --sign "<identity>"` takes
-the trial unit alone.
+the trial units instead of the shell. For a device, build the example for iOS after
+`build-plugin.js --trial --platform ios`.
 
 ## License
 

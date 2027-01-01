@@ -164,10 +164,14 @@ je Schlag, jeder eine andere Taste, der andere gibt den Ausgängen neue Namen.
   Erweiterung und eine xcconfig für das Erweiterungs-Target einer App, das
   keinen eigenen Code enthält.
 - Dart (`lib/`): `AudAuv3Shell`, das Ende des Protokolls im Editor.
-- Die Versuchs-Unit (`test/trial`): kein Teil der Shell, sondern ein Instrument, das im
-  Unified Log unter `com.example.audAudioAuv3PortTrial` aufschreibt, was ein Host mit
-  64 benannten MIDI-Ausgängen und zwei virtuellen MIDI-Kabeln tut. `host.js --trial`
-  baut und registriert sie als „Aud Port Trial“.
+- Die Versuchs-Units (`test/trial`): kein Teil der Shell, sondern zwei Units in einer
+  Erweiterung, die aufschreiben, was ein Host tut. „Aud Port Trial“ ist ein Instrument
+  mit 64 benannten MIDI-Ausgängen und zwei virtuellen MIDI-Kabeln. „Aud Input Trial“ ist
+  ein Musik-Effekt mit sechzehn Stereo-Eingängen und zeigt, welche davon ein Host
+  einschaltet, was er dort liefert und wie viele Frames nach einer Note das Instrument
+  zurückkommt, das er damit spielt. Ihre Ansicht hat ihre Schalter und das Protokoll,
+  das auch im Unified Log unter `com.example.audAudioAuv3Trial` und in `trial.log` in
+  den Dokumenten der Erweiterung steht. `host.js --trial` baut und registriert sie.
 
 ## Status
 
@@ -201,7 +205,8 @@ zusätzlich `auval`, `--play <seconds>` spielt live im Echtzeit-Modus.
 `host.js --ports --sign "<identity>" --validate` tut dasselbe mit „Aud Example
 Ports“ und prüft die Ausgänge, ihre Namen, den Zustand und den zweiten Eingang, einmal
 in MIDI-Bytes und einmal in MIDI-Ereignislisten. `host.js --trial --sign
-"<identity>"` nimmt die Versuchs-Unit allein.
+"<identity>"` nimmt die Versuchs-Units statt der Shell. Für ein Gerät wird das Beispiel
+nach `build-plugin.js --trial --platform ios` für iOS gebaut.
 
 ## Lizenz
 
