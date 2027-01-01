@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Give a unit named MIDI outputs and a second MIDI input
+
 ## 1.1.4 - 2026-12-30
 
 ### Added
@@ -86,6 +92,7 @@
 
 - Lift the lock file to the newest resolvable versions
 
+
 ## 0.2.1 - 2026-10-26
 
 ### Changed
@@ -147,6 +154,7 @@
 - End a run whose instantiation fails; harden build-engine.js
 
 - Test audParamId with fixed vectors and document it in both READMEs
+
 
 ## 0.0.2 - 2026-10-08
 

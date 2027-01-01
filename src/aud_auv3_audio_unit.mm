@@ -33,6 +33,10 @@ constexpr AUAudioFrameCount kDefaultMaxFrames = 4096;
 // The events of one block the graph takes at most.
 constexpr uint32_t kMaxEvents = 1024;
 
+// The MIDI messages a host's buffer should hold per output and block for a unit
+// with further outputs; by default it holds 341 for all of them.
+constexpr NSInteger kOutputMessagesPerBlock = 16;
+
 // How long an offline block waits at most for a preset to load.
 constexpr uint32_t kOfflineLoadMs = 30'000;
 
@@ -96,6 +100,8 @@ struct RenderState {
     AudioBuffer second;
   } inputList{};
   const float* inputChannels[2] = {};
+  // Whether the unit has a second MIDI input.
+  bool hasRemoteInput = false;
   TransportClock clock;
   AudTransportSegment segment{};
   AudTransportSnapshot snapshot{};
@@ -117,6 +123,9 @@ struct RenderState {
     if (numEvents < kMaxEvents) events[numEvents++] = event;
   }
 
+  // What arrives at this cable is for the editor.
+  bool isRemote(uint8_t cable) const { return hasRemoteInput && cable == kRemoteCable; }
+
   int32_t controlIndex(uint32_t id) const {
     for (size_t i = 0; i < settings->controls.size(); ++i) {
       if (settings->controls[i].paramId == id) return static_cast<int32_t>(i);
@@ -125,26 +134,30 @@ struct RenderState {
   }
 };
 
-// Hands a message of the editor to the host's MIDI output; a host without one
-// gets none.
-void sendMidi(const RenderState& state, const EditorMidiMessage& midi,
+// Hands a message of the editor to the host's MIDI output, at the cable of the
+// output it names; a host without one gets none. False when the host has no room
+// for it in this block.
+bool sendMidi(const RenderState& state, const EditorMidiMessage& midi,
               Float64 sampleTime) AUD_PLUGIN_NONBLOCKING {
   const auto time = static_cast<AUEventSampleTime>(sampleTime);
+  const auto cable = static_cast<uint8_t>(midi.port);
   if (state.midiOutput != nil) {
     uint8_t bytes[3];
     const uint32_t length = midiOutputBytes(midi.status, midi.data1, midi.data2, bytes);
-    if (length > 0) state.midiOutput(time, 0, length, bytes);
+    if (length == 0) return true;
+    return state.midiOutput(time, cable, length, bytes) != kAudioUnitErr_MIDIOutputBufferFull;
   } else if (state.midiOutputList != nil) {
     const uint32_t word = midiOutputUmp(midi.status, midi.data1, midi.data2);
-    if (word == 0) return;
+    if (word == 0) return true;
     MIDIEventList list{};
     list.protocol = kMIDIProtocol_1_0;
     list.numPackets = 1;
     list.packet[0].timeStamp = 0;
     list.packet[0].wordCount = 1;
     list.packet[0].words[0] = word;
-    state.midiOutputList(time, 0, &list);
+    return state.midiOutputList(time, cable, &list) != kAudioUnitErr_MIDIOutputBufferFull;
   }
+  return true;
 }
 
 // Pulls the host's input for a block into the buffers of the unit; null for a
@@ -177,6 +190,8 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   Settings _settings;
   std::unique_ptr<Engine> _engine;
   std::unique_ptr<RenderState> _render;
+  // The names of the MIDI outputs behind "MIDI Out".
+  std::unique_ptr<Ports> _ports;
   // The connected editor of version 4 or later.
   std::unique_ptr<GraphSession> _session;
   AUAudioUnitBus* _inputBus;
@@ -278,6 +293,12 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   _render->controlDirty = _controlDirty.get();
   _render->clock = TransportClock(_settings.freeRunningTransport);
   _render->hasInput = hasInput;
+  _render->hasRemoteInput = !_settings.remoteInput.empty();
+  _render->editorMidi.prepare(_settings.midiPorts);
+  _ports = std::make_unique<Ports>(_settings.midiPorts);
+  if (_settings.midiPorts > 0) {
+    self.MIDIOutputBufferSizeHint = kOutputMessagesPerBlock * (1 + _settings.midiPorts);
+  }
 
   // A preset applied on the engine's control thread: the host hears the
   // new values on the main thread.
@@ -346,6 +367,11 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   if (tail != _toldTail) [keys addObject:@"tailTime"];
   _toldLatency = latency;
   _toldTail = tail;
+  [self announce:keys];
+}
+
+// [main] Tells those that observe the properties `keys` of their new values.
+- (void)announce:(NSArray<NSString*>*)keys {
   for (NSString* key in keys) {
     [self willChangeValueForKey:key];
     [self didChangeValueForKey:key];
@@ -558,6 +584,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     send(text.c_str());
   });
   _session->setHearsTransport(true);
+  if (version >= kPortsProtocolVersion) _session->watchMidi(&_render->editorMidi);
 }
 
 - (void)disconnectEditor {
@@ -577,12 +604,44 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
 
 - (BOOL)playEditorBytes:(NSData*)bytes
                      at:(nullable NSNumber*)position
-               hostOnly:(BOOL)hostOnly {
+               hostOnly:(BOOL)hostOnly
+                   port:(uint32_t)port
+                 source:(nullable NSNumber*)source {
   const auto* first = static_cast<const uint8_t*>(bytes.bytes);
   std::optional<int64_t> at;
   if (position != nil) at = position.longLongValue;
+  std::optional<uint32_t> player;
+  if (source != nil) player = source.unsignedIntValue;
   return _render->editorMidi.play({first, first + bytes.length}, at, hostOnly,
-                                  _engine->samplePosition(), _render->sampleRate.load());
+                                  _engine->samplePosition(), _render->sampleRate.load(), port,
+                                  player);
+}
+
+- (BOOL)setRetriggerOfPort:(uint32_t)port channels:(uint16_t)channels {
+  return _render->editorMidi.setRetrigger(port, channels);
+}
+
+- (void)namePorts:(NSArray<NSString*>*)names {
+  std::vector<std::string> texts;
+  for (NSString* name in names) {
+    const char* text = name.UTF8String;
+    texts.emplace_back(text != nullptr ? text : "");
+  }
+  bool changed = false;
+  std::string error;
+  if (!_ports->set(texts, &changed, &error)) {
+    logError("The editor's port names are refused: " + error);
+    return;
+  }
+  if (changed) [self announce:@[ @"MIDIOutputNames", @"fullState", @"fullStateForDocument" ]];
+}
+
+- (NSUInteger)midiPorts {
+  return _settings.midiPorts;
+}
+
+- (BOOL)hasRemoteInput {
+  return !_settings.remoteInput.empty();
 }
 
 // .............................................................................
@@ -601,7 +660,19 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
 }
 
 - (NSArray<NSString*>*)MIDIOutputNames {
-  return @[ @"MIDI Out" ];
+  NSMutableArray<NSString*>* names = [NSMutableArray arrayWithObject:@"MIDI Out"];
+  // The base class may ask before the unit read its settings.
+  if (_ports == nullptr) return names;
+  for (const std::string& name : _ports->names()) {
+    // An array takes no nil, should a name be no text.
+    [names addObject:@(name.c_str())
+                         ?: @(Ports::defaultName(static_cast<uint32_t>(names.count)).c_str())];
+  }
+  return names;
+}
+
+- (NSInteger)virtualMIDICableCount {
+  return self.hasRemoteInput ? kRemoteCable + 1 : super.virtualMIDICableCount;
 }
 
 - (NSArray<NSNumber*>*)channelCapabilities {
@@ -663,6 +734,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   }
   saved.editor = _editorSettings.UTF8String;
   saved.document = _engine->editedGraph();
+  saved.ports = _ports->saved();
   state[kStateKey] = @(encodeState(saved).c_str());
   logInfo("The host takes the state: preset " + saved.preset + ", " +
           std::to_string(saved.editor.size()) + " bytes of the editor's settings, " +
@@ -711,6 +783,14 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     }
   }
   _editorSettings = @(restored.editor.c_str());
+  if (_ports->restore(restored.ports)) {
+    // A host may have asked for the names before it restored the state. It hears
+    // of them behind this call, when the rest of the state is in as well.
+    __weak AudAuv3AudioUnit* weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [weakSelf announce:@[ @"MIDIOutputNames" ]];
+    });
+  }
   [self presetApplied:static_cast<uint32_t>(_preset.load())];
   _echo.store(true);
   for (size_t i = 0; i < _settings.controls.size(); ++i) {
@@ -800,17 +880,24 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     if (frames > state->maxFrames) return kAudioUnitErr_TooManyFramesToProcess;
     const uint64_t started = mach_absolute_time();
     Engine* engine = state->engine;
+    const int64_t position = engine->samplePosition();
     state->numEvents = 0;
 
     // What arrived from other threads: the editor's notes at their frames, and
     // the controls a host or a restored state moved, at the block's start.
+    bool hasSent = false;
     state->editorMidi.take(
-        engine->samplePosition(), frames,
-        [state, timestamp](const EditorMidiMessage& midi, uint32_t offset) {
+        position, frames, [&](const EditorMidiMessage& midi, uint32_t offset) {
+          // A host that is full gets the rest with the next block: a note must not
+          // lose its end. One that took nothing of this block yet takes nothing at
+          // all, and the graph does not wait for it.
+          const bool isSent = sendMidi(*state, midi, timestamp->mSampleTime + offset);
+          if (!isSent && hasSent) return false;
+          hasSent = hasSent || isSent;
           if (!midi.hostOnly) {
             state->add(midiEvent(midi.status, midi.data1, midi.data2, offset));
           }
-          sendMidi(*state, midi, timestamp->mSampleTime + offset);
+          return true;
         });
     for (size_t i = 0; i < state->settings->controls.size(); ++i) {
       if (!state->controlDirty[i].exchange(false)) continue;
@@ -819,25 +906,41 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
                                     sevenBits(state->controlValues[i].load()), 0));
     }
 
-    // The host's events at their sample offsets.
+    // The host's events at their sample offsets; what arrives at the second input
+    // goes to the editor with its sample position.
+    const auto pushRemote = [engine](const RemoteEvent& event) AUD_PLUGIN_NONBLOCKING {
+      engine->pushRemote(event);
+    };
     const double blockTime = timestamp->mSampleTime;
     for (const AURenderEvent* e = realtimeEventListHead; e != nullptr; e = e->head.next) {
       switch (e->head.eventType) {
         case AURenderEventMIDI: {
-          AudEvent event{};
           const uint32_t offset = sampleOffset(e->MIDI.eventSampleTime, blockTime, frames);
+          if (state->isRemote(e->MIDI.cable)) {
+            RemoteEvent remote;
+            if (remoteBytesEvent(e->MIDI.data, e->MIDI.length, position + offset, &remote)) {
+              pushRemote(remote);
+            }
+            break;
+          }
+          AudEvent event{};
           if (midiBytesEvent(e->MIDI.data, e->MIDI.length, offset, &event)) state->add(event);
           break;
         }
         case AURenderEventMIDIEventList: {
           const uint32_t offset =
               sampleOffset(e->MIDIEventsList.eventSampleTime, blockTime, frames);
+          const bool isRemote = state->isRemote(e->MIDIEventsList.cable);
           const MIDIEventList& list = e->MIDIEventsList.eventList;
           const MIDIEventPacket* packet = &list.packet[0];
           for (UInt32 p = 0; p < list.numPackets; ++p) {
-            state->numEvents += umpEvents(packet->words, packet->wordCount, offset,
-                                          state->events + state->numEvents,
-                                          kMaxEvents - state->numEvents);
+            if (isRemote) {
+              remoteUmpEvents(packet->words, packet->wordCount, position + offset, pushRemote);
+            } else {
+              state->numEvents += umpEvents(packet->words, packet->wordCount, offset,
+                                            state->events + state->numEvents,
+                                            kMaxEvents - state->numEvents);
+            }
             packet = MIDIEventPacketNext(packet);
           }
           break;
@@ -870,6 +973,8 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
           break;
       }
     }
+
+    engine->publishRemote();
 
     // The host's transport.
     HostMusicalContext context;

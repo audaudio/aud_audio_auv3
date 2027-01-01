@@ -13,6 +13,8 @@ import 'package:flutter/widgets.dart';
 
 import 'box.dart';
 import 'graph_check.dart';
+import 'port_check.dart';
+import 'ports.dart';
 import 'voices.dart';
 
 // #############################################################################
@@ -73,7 +75,7 @@ class _Page extends StatelessWidget {
 // #############################################################################
 /// The presets of the unit to choose from, four keys that play C, E, G and C on
 /// MIDI channel 1, and two buttons that add a voice to the graph of the unit and
-/// remove it.
+/// remove it. A unit with MIDI ports gets [PortButtons] as well.
 class _Editor extends StatefulWidget {
   const _Editor({required this.shell});
 
@@ -88,6 +90,7 @@ class _EditorState extends State<_Editor> {
   int _preset = -1;
   late final Stream<AudShellMessage> _messages;
   AudRemoteGraph? _graph;
+  AudShellWelcome? _ports;
 
   @override
   void initState() {
@@ -109,6 +112,7 @@ class _EditorState extends State<_Editor> {
         setState(() {
           _presets = message.presets;
           _preset = message.preset;
+          _ports = message.midiPorts > 0 ? message : null;
         });
         if (message.version < AudShellGraph.sinceVersion) return;
         if (message.settings.startsWith(graphCheckSettings)) {
@@ -121,6 +125,8 @@ class _EditorState extends State<_Editor> {
           );
         } else if (message.settings == nodesCheckSettings) {
           unawaited(runNodesCheck(_messages, widget.shell.send));
+        } else if (message.settings == portCheckSettings) {
+          unawaited(runPortCheck(message, _messages, widget.shell.send));
         } else {
           unawaited(_openGraph());
         }
@@ -190,6 +196,14 @@ class _EditorState extends State<_Editor> {
           if (_graph case final graph?) ...[
             const SizedBox(height: 24),
             VoiceButtons(graph: graph),
+          ],
+          if (_ports case final ports?) ...[
+            const SizedBox(height: 24),
+            PortButtons(
+              outputs: ports.midiPorts,
+              messages: _messages,
+              send: widget.shell.send,
+            ),
           ],
         ],
       ),

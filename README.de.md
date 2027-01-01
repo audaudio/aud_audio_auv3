@@ -73,6 +73,23 @@ Einen Knoten, den er nur für sich braucht, legt er mit `isTemporary: true` an: 
 steht nicht im `fullState`, der Host erfährt nichts von ihm, und er geht, wenn die
 Ansicht schließt, was der Dart-Code des Editors nicht bemerkt.
 
+Eine Unit, deren `plugin.json` danach fragt, hat weitere MIDI-Ausgänge hinter
+„MIDI Out“ und einen zweiten MIDI-Eingang. Der Editor fragt seine Begrüßung nach
+beidem, benennt die Ausgänge, spielt an einem davon über dessen Nummer und hört den
+zweiten Eingang mit der Sample-Position jeder Meldung:
+
+```dart
+if (welcome.midiPorts > 0) {
+  shell.send(AudShellPortNames(names)); // one for each output
+  shell.send(AudShellMidi([0x90, 60, 100], at: position, port: 33));
+}
+if (message is AudShellRemoteMidi) {
+  for (final event in message.events) {
+    // event.bytes arrived at the sample position event.at
+  }
+}
+```
+
 Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen Knoten des
 Graphen, ihre Container-App für macOS und iOS und ein Editor mit ihren Presets
 und vier Tasten. Zwei Knöpfe ergänzen eine Stimme im Graphen der Unit und
@@ -89,6 +106,11 @@ Das Projekt nennt kein Team, also `example/ios` unter dem eigenen bauen,
 z. B. `xcodebuild … DEVELOPMENT_TEAM=<team>`; ihre App-ID braucht die
 Fähigkeit Inter-App Audio. Die Unit spielt dann in einem Audio-Unit-Host.
 
+Mit `example/plugin/plugin-ports.json` statt `plugin.json` enthält dieselbe App
+„Aud Example Ports“, mit 64 MIDI-Ausgängen und einem zweiten Eingang. Ihr Editor hat
+zwei Knöpfe mehr (`example/lib/ports.dart`): Einer spielt an jedem Ausgang eine Note
+je Schlag, jeder eine andere Taste, der andere gibt den Ausgängen neue Namen.
+
 ## Grenzen
 
 - macOS (arm64) und iOS, der Simulator eingeschlossen; keine andere
@@ -104,9 +126,14 @@ Fähigkeit Inter-App Audio. Die Unit spielt dann in einem Audio-Unit-Host.
   still ist, und als Musik-Effekt (`aumf`)
 - Ein von einem Editor geänderter Graph steht mit seinem Dokument in `fullState`;
   Units vor 1.1.0 lehnen diesen Zustand ab
-- Die Unit hat den einen MIDI-Ausgang „MIDI Out“: `midiPorts`, `remoteInput` und
-  `editorLifetime` aus `plugin.json` übergeht sie, und ihr Editor endet mit seiner
-  Ansicht
+- Der Editor endet mit seiner Ansicht; `editorLifetime` aus `plugin.json` wird
+  übergangen. Die weiteren MIDI-Ausgänge senden also, solange die Ansicht offen ist,
+  und ohne sie hört niemand den zweiten Eingang
+- Was ein Host mit den MIDI-Ausgängen tut, liegt bei ihm. Logic Pro 13.0 mischt alle,
+  Loopy Pro 2.2 zeigt 64 mit Namen und trennt 32. Den zweiten Eingang bietet keiner
+  der beiden an
+- Eine Audio Unit kann dem Host den Namen ihres zweiten Eingangs nicht sagen
+- 64 Ausgänge und ein zweiter Eingang belegen 2,3 MB Speicher je Instanz
 
 ## Dokumentation
 
@@ -124,7 +151,10 @@ Fähigkeit Inter-App Audio. Die Unit spielt dann in einem Audio-Unit-Host.
   mit den Einstellungen des Editors, deren Änderung den Host benachrichtigt,
   MIDI und Transport des Hosts, Offline-Rendering, die Noten des Editors
   als MIDI-Ausgang „MIDI Out" und eine Render-Messung alle 2 s im
-  Systemprotokoll.
+  Systemprotokoll. Ein weiterer MIDI-Ausgang ist ein virtuelles Kabel mit seiner
+  Nummer; `MIDIOutputNames` meldet neue Namen über Key-Value-Observing, auch wenn ein
+  Zustand sie brachte. Was an Kabel 1 ankommt, ist der zweite Eingang. Was ein Block
+  über den MIDI-Puffer des Hosts hinaus sendet, geht mit dem nächsten hinaus.
 - Der Editor (`src/aud_auv3_view_controller.mm`,
   `src/aud_auv3_editor_bridge.h`): Flutter innerhalb der Erweiterung, das
   mit `dart:ffi` (`src/aud_auv3_editor_api.h`) im Shell-Protokoll von
@@ -168,7 +198,10 @@ macOS, registriert sie und startet den Test-Host
 eigenen Prozesses lädt: Presets, Rendering, Zustand, zwei Instanzen,
 Echtzeit-Blöcke, der MIDI-Ausgang und der Editor; `--validate` startet
 zusätzlich `auval`, `--play <seconds>` spielt live im Echtzeit-Modus.
-`host.js --trial --sign "<identity>"` tut dasselbe mit der Versuchs-Unit allein.
+`host.js --ports --sign "<identity>" --validate` tut dasselbe mit „Aud Example
+Ports“ und prüft die Ausgänge, ihre Namen, den Zustand und den zweiten Eingang, einmal
+in MIDI-Bytes und einmal in MIDI-Ereignislisten. `host.js --trial --sign
+"<identity>"` nimmt die Versuchs-Unit allein.
 
 ## Lizenz
 

@@ -72,6 +72,23 @@ A node it needs only for itself is created with `isTemporary: true`: it is not i
 `fullState`, the host does not hear of it, and it goes when the view closes, which
 the Dart code of the editor does not notice.
 
+A unit whose `plugin.json` asks for them has further MIDI outputs behind "MIDI Out"
+and a second MIDI input. The editor asks its welcome for both, names the outputs,
+plays at one of them by its number, and hears the second input with the sample
+position of each message:
+
+```dart
+if (welcome.midiPorts > 0) {
+  shell.send(AudShellPortNames(names)); // one for each output
+  shell.send(AudShellMidi([0x90, 60, 100], at: position, port: 33));
+}
+if (message is AudShellRemoteMidi) {
+  for (final event in message.events) {
+    // event.bytes arrived at the sample position event.at
+  }
+}
+```
+
 The example (`example/`) is the unit "Aud Example" of the graph's own nodes, its
 container app for macOS and iOS and an editor with its presets and four keys.
 Two buttons add a voice to the graph of the unit and remove it
@@ -88,6 +105,11 @@ The project names no team, so build `example/ios` under your own, e.g.
 `xcodebuild … DEVELOPMENT_TEAM=<team>`; its App ID needs the Inter-App
 Audio capability. The unit then plays in an Audio Unit host.
 
+With `example/plugin/plugin-ports.json` in place of `plugin.json` the same app holds
+"Aud Example Ports", with 64 MIDI outputs and a second input. Its editor has two more
+buttons (`example/lib/ports.dart`): one plays a note per beat at every output, each
+another key, the other gives the outputs new names.
+
 ## Limitations
 
 - macOS (arm64) and iOS, the simulator included; no other platform
@@ -100,9 +122,13 @@ Audio capability. The unit then plays in an Audio Unit host.
 - Hosts give audio to a music effect only: with `inputs` 1 in `plugin.json` the
   unit is listed twice, as an instrument (`aumu`), whose input is silent, and as
   a music effect (`aumf`)
-- The unit has the one MIDI output "MIDI Out": it passes over `midiPorts`,
-  `remoteInput` and `editorLifetime` of `plugin.json`, and its editor ends with its
-  view
+- The editor ends with its view; `editorLifetime` of `plugin.json` is passed over. So
+  the further MIDI outputs send while the view is open, and nobody hears the second
+  input without it
+- What a host does with the MIDI outputs is up to it. Logic Pro 13.0 mixes them all,
+  Loopy Pro 2.2 lists 64 by name and tells 32 apart. Neither offers the second input
+- An Audio Unit cannot tell the host the name of its second input
+- 64 outputs and a second input take 2.3 MB of memory per instance
 
 ## Documentation
 
@@ -119,7 +145,11 @@ Audio capability. The unit then plays in an Audio Unit host.
   engine of `aud_audio_plugin` - parameters, factory presets, `fullState`
   with the editor's settings, whose change notifies the host, the host's
   MIDI and transport, offline rendering, the editor's notes as the MIDI
-  output "MIDI Out", and a render meter in the system log every 2 s. Once an
+  output "MIDI Out", and a render meter in the system log every 2 s. A further MIDI
+  output is a virtual cable, by its number; `MIDIOutputNames` tells new names through
+  key-value observing, also when a state brought them. What arrives at cable 1 is the
+  second input. What a block sends beyond the MIDI buffer of the host leaves with the
+  next one. Once an
   editor changed the graph, `fullState` holds its document, which units before
   1.1.0 refuse.
 - The editor (`src/aud_auv3_view_controller.mm`,
@@ -162,7 +192,10 @@ changes and the audio input; `--validate` runs `auval` too, for both types,
 `--play <seconds>` plays live in the realtime mode. `--app-group` checks that
 app, editor and unit read one file at `shared:`; the group starts with the team
 of the identity. The extension does not start with an ad hoc signature.
-`host.js --trial --sign "<identity>"` does the same with the trial unit alone.
+`host.js --ports --sign "<identity>" --validate` does the same with "Aud Example
+Ports" and checks the outputs, their names, the state and the second input, once in
+MIDI bytes and once in MIDI event lists. `host.js --trial --sign "<identity>"` takes
+the trial unit alone.
 
 ## License
 

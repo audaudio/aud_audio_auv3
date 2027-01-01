@@ -19,8 +19,9 @@
 //   currentPreset and "Preset" follow each other.
 // - State: fullState carries the shell's state (encodeState) under
 //   `aud_state` - the preset id, the parameter values, the moved controls,
-//   the editor's settings and, once an editor changed the graph, its
-//   document, never a path.
+//   the editor's settings, the names of the MIDI outputs once one differs
+//   from its default and, once an editor changed the graph, its document,
+//   never a path.
 // - Render: the host's MIDI 1.0 messages, UMP event lists and scheduled
 //   parameter changes at their sample offsets, the notes of the editor at
 //   the block's start, the host's musical context and transport state as
@@ -31,6 +32,14 @@
 // - MIDI output "MIDI Out": the editor's notes reach the host at the frame
 //   they reach the graph, or only the host, through the host's MIDI output
 //   block, or its MIDI event list block when it sets only that one.
+// - Further MIDI outputs: `midiPorts` of plugin.json counts them. An output
+//   is the cable of what leaves there, from 1 on behind "MIDI Out". The editor
+//   names them; MIDIOutputNames is KVO-observable on the main thread and also
+//   changes with a state that holds other names. What a block sends beyond the
+//   buffer of the host leaves with the next one.
+// - Second MIDI input: with `remoteInput` in plugin.json the unit has two
+//   virtual MIDI cables. What arrives at cable 1 reaches the editor with its
+//   sample position, never the graph. A unit cannot tell the host its name.
 //
 // The extension's principal class (AudAuv3ViewController) creates it.
 
@@ -43,8 +52,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // .............................................................................
 // [main] An editor of the protocol version `version` shows its view: from now on
-// it hears the transport and may use the graph. `send` gets each message as
-// JSON text, on a thread of the unit, until -disconnectEditor.
+// it hears the transport and may use the graph, and from version 5 on it hears
+// the second MIDI input and what its MIDI lost. `send` gets each message as JSON
+// text, on a thread of the unit, until -disconnectEditor.
 - (void)connectEditorOfVersion:(NSInteger)version send:(void (^)(const char* json))send;
 
 // .............................................................................
@@ -59,11 +69,35 @@ NS_ASSUME_NONNULL_BEGIN
 // .............................................................................
 // [main] Plays the MIDI 1.0 channel voice messages in `bytes` with the next
 // block, or at the sample position `position` of the graph; with `hostOnly`
-// they go to the host's MIDI output only. NO when some were refused: the queue
-// is full because no block renders, or the time is too far ahead.
+// they go to the host's MIDI output only, with a `port` from 1 on only to that
+// further output, where a `source` plays by its rules (EditorMidi). NO when some
+// were refused: the queue is full because no block renders, the time is too far
+// ahead, or the unit has no such output.
 - (BOOL)playEditorBytes:(NSData*)bytes
                      at:(nullable NSNumber*)position
-               hostOnly:(BOOL)hostOnly;
+               hostOnly:(BOOL)hostOnly
+                   port:(uint32_t)port
+                 source:(nullable NSNumber*)source;
+
+// .............................................................................
+// [main] Says on which channels of the output `port` a note on of a tone that
+// sounds strikes it again when several sources play it, bit n for channel
+// n + 1. NO for an output the unit does not have.
+- (BOOL)setRetriggerOfPort:(uint32_t)port channels:(uint16_t)channels;
+
+// .............................................................................
+// [main] The editor names the outputs behind "MIDI Out", all of them, the first
+// is output 1; a list of another length is refused. A change notifies the
+// observers of MIDIOutputNames, fullState and fullStateForDocument once.
+- (void)namePorts:(NSArray<NSString*>*)names;
+
+// .............................................................................
+// The number of MIDI outputs behind "MIDI Out".
+@property(nonatomic, readonly) NSUInteger midiPorts;
+
+// .............................................................................
+// Whether the unit has a second MIDI input, at the virtual cable 1.
+@property(nonatomic, readonly) BOOL hasRemoteInput;
 
 // .............................................................................
 // [main] The settings of the editor as the editor wrote them; kept with the

@@ -17,8 +17,12 @@
 // - midi: plays the editor's MIDI 1.0 messages with the next block or at
 //   their time, in the graph and at the host or at the host only; end() drops
 //   what waits and ends the notes the editor holds
+//   with a port from 1 on only at that MIDI output of the unit
+// - portNames, portRetrigger: names these outputs, and says how one of them
+//   strikes a tone again
 // - graph: the graph of the unit (aud_plugin_graph.hpp), for an editor whose
-//   hello names version 4 or later, which also hears the transport
+//   hello names version 4 or later, which also hears the transport, and from
+//   version 5 on remoteMidi and midiStatus
 // - settings: kept with the host's project (fullState)
 // - preset: sent to the editor whenever the playing preset changes, chosen
 //   by the editor, the host, its automation or a restored project

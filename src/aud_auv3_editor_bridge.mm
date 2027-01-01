@@ -9,7 +9,9 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -21,7 +23,28 @@ using namespace aud_auv3;
 namespace {
 
 // The version of the shell protocol the bridge speaks (audShellProtocolVersion).
-constexpr NSInteger kProtocolVersion = 4;
+// The editor of a unit ends with its view, which the welcome says by leaving out
+// editorStays.
+constexpr NSInteger kProtocolVersion = 6;
+
+// What names an output no unit has.
+constexpr uint32_t kNoPort = std::numeric_limits<uint32_t>::max();
+
+// The member `key` of `message` if it is an integer from `min` to `max`.
+std::optional<int64_t> integerIn(NSDictionary<NSString*, id>* message, NSString* key, int64_t min,
+                                 int64_t max) {
+  id value = message[key];
+  if (![value isKindOfClass:[NSNumber class]]) return std::nullopt;
+  const int64_t integer = [value longLongValue];
+  if ([value doubleValue] != static_cast<double>(integer)) return std::nullopt;
+  if (integer < min || integer > max) return std::nullopt;
+  return integer;
+}
+
+// Whether `message` names `key`.
+bool has(NSDictionary<NSString*, id>* message, NSString* key) {
+  return message[key] != nil && message[key] != [NSNull null];
+}
 
 // A bridge and the receiver its editor connected.
 struct Connection {
@@ -65,8 +88,8 @@ void sendTo(int64_t instance, const void* text, size_t length) {
 @implementation AudAuv3EditorBridge {
   __weak AudAuv3AudioUnit* _unit;
   int64_t _instance;
-  // The times the unit refused messages of the editor.
-  uint64_t _dropped;
+  // When the log last heard that the unit refused messages of the editor.
+  NSDate* _refusedLogged;
   NSDate* _start;
   NSTimeInterval _helloAfter;
   BOOL _welcomed;
@@ -135,6 +158,16 @@ void sendTo(int64_t instance, const void* text, size_t length) {
     [unit selectPreset:[message[@"index"] integerValue]];
   } else if ([type isEqualToString:@"midi"]) {
     [self play:message on:unit];
+  } else if ([type isEqualToString:@"portNames"]) {
+    [self namePorts:message[@"names"] of:unit];
+  } else if ([type isEqualToString:@"portRetrigger"]) {
+    const std::optional<int64_t> port = integerIn(message, @"port", 1, kMaxMidiPorts);
+    const std::optional<int64_t> channels = integerIn(message, @"channels", 0, 0xFFFF);
+    if (!port || !channels ||
+        ![unit setRetriggerOfPort:static_cast<uint32_t>(*port)
+                         channels:static_cast<uint16_t>(*channels)]) {
+      logError("The editor set how an output strikes again, which was refused");
+    }
   } else if ([type isEqualToString:@"graph"]) {
     [unit editorGraph:message];
   } else if ([type isEqualToString:@"settings"]) {
@@ -181,8 +214,21 @@ void sendTo(int64_t instance, const void* text, size_t length) {
     @"presets" : presets,
     @"preset" : @(unit.presetIndex),
     @"settings" : unit.editorSettings,
+    @"midiPorts" : @(unit.midiPorts),
+    @"mergesSources" : @YES,
+    @"hasRemoteInput" : @(unit.hasRemoteInput),
   }];
   _welcomed = YES;
+}
+
+- (void)namePorts:(id)names of:(AudAuv3AudioUnit*)unit {
+  BOOL areTexts = [names isKindOfClass:[NSArray class]];
+  for (id name in areTexts ? names : @[]) areTexts = areTexts && [name isKindOfClass:[NSString class]];
+  if (areTexts) {
+    [unit namePorts:names];
+  } else {
+    logError("The editor's port names are no list of texts");
+  }
 }
 
 // Plays the bytes of a message `midi`, at its time and on its way.
@@ -198,11 +244,21 @@ void sendTo(int64_t instance, const void* text, size_t length) {
   NSNumber* at = [message[@"at"] isKindOfClass:[NSNumber class]] ? message[@"at"] : nil;
   const BOOL hostOnly = [message[@"hostOnly"] isKindOfClass:[NSNumber class]] &&
                         [message[@"hostOnly"] boolValue];
-  if ([unit playEditorBytes:bytes at:at hostOnly:hostOnly]) return;
-  if (_dropped++ % 100 == 0) {
-    logError("The unit refused notes of the editor of instance " + std::to_string(_instance) +
-             ", " + std::to_string(_dropped) + " times so far");
-  }
+  // What names no output of the unit, or no source, is refused, not played
+  // elsewhere.
+  const uint32_t port =
+      has(message, @"port")
+          ? static_cast<uint32_t>(integerIn(message, @"port", 1, kMaxMidiPorts).value_or(kNoPort))
+          : 0;
+  NSNumber* source =
+      has(message, @"source")
+          ? @(integerIn(message, @"source", 0, EditorMidi::kSources - 1).value_or(EditorMidi::kSources))
+          : nil;
+  if ([unit playEditorBytes:bytes at:at hostOnly:hostOnly port:port source:source]) return;
+  // Once a second at most; the session of the editor counts them.
+  if (_refusedLogged != nil && -_refusedLogged.timeIntervalSinceNow < 1) return;
+  _refusedLogged = [NSDate date];
+  logError("The unit refuses MIDI of the editor of instance " + std::to_string(_instance));
 }
 
 - (void)end {
