@@ -114,6 +114,15 @@ function flutterFrameworkDir(platform) {
 // What an extension links of the system.
 const frameworks = ['AVFoundation', 'AudioToolbox', 'CoreAudioKit', 'CoreMIDI', 'Foundation', 'QuartzCore'];
 
+// What its view needs on top, per platform.
+const viewFrameworks = {
+  macos: ['AppKit'],
+  ios: ['CoreGraphics', 'UIKit'],
+};
+
+// The flags that link `names`.
+const linked = (names) => names.flatMap((name) => ['-framework', name]);
+
 function sdkPath(sdk) {
   return execFileSync('xcrun', ['--sdk', sdk, '--show-sdk-path'], { encoding: 'utf8' }).trim();
 }
@@ -313,12 +322,17 @@ function xcconfig(out, isTrial) {
     'AUD_AUV3_FLUTTER_macosx = FlutterMacOS',
     'AUD_AUV3_FLUTTER_iphoneos = Flutter',
     'AUD_AUV3_FLUTTER_iphonesimulator = Flutter',
+    `AUD_AUV3_VIEW_macosx = ${linked(viewFrameworks.macos).join(' ')}`,
+    `AUD_AUV3_VIEW_iphoneos = ${linked(viewFrameworks.ios).join(' ')}`,
+    `AUD_AUV3_VIEW_iphonesimulator = ${linked(viewFrameworks.ios).join(' ')}`,
     `FRAMEWORK_SEARCH_PATHS[sdk=macosx*] = $(inherited) ${flutterFrameworkDir('macos')}`,
     `FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) ${flutterFrameworkDir('ios')}`,
     `FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*] = $(inherited) ${flutterFrameworkDir('ios-simulator')}`,
-    `OTHER_LDFLAGS = $(inherited) -force_load $(AUD_AUV3_LIB_$(PLATFORM_NAME)) -lc++ ${frameworks
-      .map((framework) => `-framework ${framework}`)
-      .join(' ')} ${editor.join(' ')}`,
+    `OTHER_LDFLAGS = $(inherited) -force_load $(AUD_AUV3_LIB_$(PLATFORM_NAME)) -lc++ ${[
+      ...linked(frameworks),
+      '$(AUD_AUV3_VIEW_$(PLATFORM_NAME))',
+      ...editor,
+    ].join(' ')}`,
     // Flutter of the app: Contents/Frameworks on macOS, Frameworks on iOS.
     'LD_RUNPATH_SEARCH_PATHS[sdk=macosx*] = $(inherited) @executable_path/../../../../Frameworks',
     'LD_RUNPATH_SEARCH_PATHS[sdk=iphone*] = $(inherited) @executable_path/../../Frameworks',
@@ -460,7 +474,7 @@ function buildAppex(options, config, library, recipes) {
     library,
     '-lc++',
     ...libraries.map((name) => `-l${name}`),
-    ...[...frameworks, 'AppKit'].flatMap((framework) => ['-framework', framework]),
+    ...linked([...frameworks, ...viewFrameworks.macos]),
     // Flutter of the app around the extension, at run time as at link time.
     ...(options.trial
       ? []

@@ -8,8 +8,6 @@
 
 #include <cmath>
 
-#include "aud_ump.h"
-
 namespace aud_auv3 {
 
 // #############################################################################
@@ -45,6 +43,21 @@ uint32_t umpEvents(const uint32_t* words, uint32_t count, uint32_t offset,
     at += size;
   }
   return written;
+}
+
+// #############################################################################
+bool remoteBytesEvent(const uint8_t* bytes, uint32_t length, int64_t at,
+                      RemoteEvent* out) {
+  if (bytes == nullptr || length == 0) return false;
+  const uint32_t data = midiDataBytes(bytes[0]);
+  if (data == 0 || length < 1 + data) return false;
+  *out = RemoteEvent{};
+  out->bytes[0] = bytes[0];
+  out->bytes[1] = bytes[1] & 0x7F;
+  out->bytes[2] = data > 1 ? bytes[2] & 0x7F : 0;
+  out->size = static_cast<uint8_t>(1 + data);
+  out->at = at;
+  return true;
 }
 
 // #############################################################################

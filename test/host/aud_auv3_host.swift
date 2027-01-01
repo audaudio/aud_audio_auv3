@@ -14,7 +14,7 @@
 //
 //   aud_auv3_host <type> <subtype> <manufacturer> [--presets n]
 //     [--editor seconds] [--snapshot <png>] [--tap x,y] [--play seconds]
-//     [--graph [--app-group <id>]] [--input] [--trial]
+//     [--graph [--app-group <id>]] [--input] [--ports [--lists]] [--trial]
 //
 // --trial runs only the checks of the unit of test/trial: the names of its MIDI
 // outputs, a note at every output, other names, and an event at each of its cables.
@@ -22,6 +22,11 @@
 // --graph runs only the checks of a graph that changes: the example's editor
 // builds a voice while blocks of 128 frames render at the pace of the clock,
 // and another instance plays the state without an editor.
+//
+// --ports runs only the checks of the MIDI outputs behind "MIDI Out" and of the second
+// MIDI input, on a unit that has them: the example's editor names the outputs and
+// plays at them, and answers what the host sends to the cable of the second input.
+// With --lists the host speaks in MIDI event lists, both ways, instead of bytes.
 //
 // --input runs only the check of the audio input, on a music effect (aumf).
 //
@@ -157,6 +162,63 @@ func take(_ unit: AVAudioUnit) throws -> [Float] {
   return samples
 }
 
+// Renders blocks of 128 frames at the pace of the clock on a thread of its own, as a
+// host plays live, and keeps the left channel.
+final class Live {
+  static let frames = 128
+  private let renderer: Renderer
+  private let before: (Int64) -> Void
+  private let lock = NSLock()
+  private let ended = DispatchSemaphore(value: 0)
+  private var isOver = false
+  // Valid after stop().
+  private(set) var samples: [Float] = []
+  private(set) var failedBlocks = 0
+
+  // `before` runs on that thread before each block, with the sample time it starts at.
+  init(_ unit: AVAudioUnit, before: @escaping (Int64) -> Void = { _ in }) throws {
+    renderer = try Renderer([unit], frames: AVAudioFrameCount(Live.frames), mode: .realtime)
+    self.before = before
+    samples.reserveCapacity(48000 * 40)
+    let thread = Thread { self.run() }
+    thread.qualityOfService = .userInteractive
+    thread.start()
+  }
+
+  private func run() {
+    let blockNs = UInt64(Double(Live.frames) / 48000 * 1e9)
+    var next = DispatchTime.now().uptimeNanoseconds
+    while true {
+      lock.lock()
+      let over = isOver
+      lock.unlock()
+      if over { break }
+      before(Int64(renderer.engine.manualRenderingSampleTime))
+      if !renderer.renderLive(AVAudioFrameCount(Live.frames)) { failedBlocks += 1 }
+      let left = renderer.buffer.floatChannelData![0]
+      samples.append(contentsOf: UnsafeBufferPointer(start: left, count: Live.frames))
+      next += blockNs
+      let now = DispatchTime.now().uptimeNanoseconds
+      if next > now { usleep(useconds_t((next - now) / 1000)) }
+    }
+    ended.signal()
+  }
+
+  func stop() {
+    lock.lock()
+    isOver = true
+    lock.unlock()
+    ended.wait()
+    renderer.close()
+  }
+
+  // The peak between two frames of what was rendered; -1 beyond it.
+  func peak(_ from: Int, _ to: Int) -> Float {
+    guard from >= 0, to <= samples.count, from < to else { return -1 }
+    return samples[from..<to].map { abs($0) }.max() ?? -1
+  }
+}
+
 // Restores the state of the unit with other settings of its editor.
 func setEditorSettings(_ settings: String) throws {
   var full = au.fullState ?? [:]
@@ -207,43 +269,14 @@ func checkGraph() throws {
     }
     return noErr
   }
-  let live = try Renderer([unit], frames: 128, mode: .realtime)
-  var samples: [Float] = []
-  samples.reserveCapacity(48000 * 40)
-  var stop = false
-  var failedBlocks = 0
-  let ended = DispatchSemaphore(value: 0)
-  let audio = Thread {
-    let blockNs = UInt64(128.0 / 48000.0 * 1e9)
-    var next = DispatchTime.now().uptimeNanoseconds
-    while true {
-      lock.lock()
-      let over = stop
-      lock.unlock()
-      if over { break }
-      if !live.renderLive(128) { failedBlocks += 1 }
-      let left = live.buffer.floatChannelData![0]
-      samples.append(contentsOf: UnsafeBufferPointer(start: left, count: 128))
-      next += blockNs
-      let now = DispatchTime.now().uptimeNanoseconds
-      if next > now { usleep(useconds_t((next - now) / 1000)) }
-    }
-    ended.signal()
-  }
-  audio.qualityOfService = .userInteractive
-  audio.start()
-
+  let live = try Live(unit)
   var state: [String: Any]?
   let seen = askEditor(rest: 1.5) {
-    lock.lock()
-    stop = true
-    lock.unlock()
-    ended.wait()
+    live.stop()
     state = au.fullState
   }
-  live.close()
   report("graphEditor", seen["done"] != nil && seen["error"] == nil
-           && seen["adoptedMs"] != nil && failedBlocks == 0, seen)
+           && seen["adoptedMs"] != nil && live.failedBlocks == 0, seen)
 
   // The host's sample times and the graph's positions may start apart; the
   // distances are exact.
@@ -254,12 +287,8 @@ func checkGraph() throws {
          ["times": times, "pitches": sent.map { Int($0.pitch) }])
   // The first note is heard, the one for the host only is not.
   let start = Int(sent.first?.time ?? 0)
-  func peak(_ from: Int, _ to: Int) -> Float {
-    guard from >= 0, to <= samples.count, from < to else { return -1 }
-    return samples[from..<to].map { abs($0) }.max() ?? -1
-  }
-  let heard = peak(start + 960, start + 4320)
-  let unheard = peak(start + 10080, start + 14400)
+  let heard = live.peak(start + 960, start + 4320)
+  let unheard = live.peak(start + 10080, start + 14400)
   report("hostOnlyNote", heard > 0.02 && unheard >= 0 && unheard < 1e-4,
          ["heard": heard, "unheard": unheard])
   // The parameter the host shows followed the edit.
@@ -320,6 +349,265 @@ func checkGraph() throws {
          unknown != known && abs(left - 0.25) < 1e-6
            && NSDictionary(dictionary: kept).isEqual(to: expected),
          ["volume": left])
+}
+
+// A MIDI message that left the unit, or that the host sent to it.
+struct Midi: Equatable {
+  var time: Int64
+  var cable: Int
+  var bytes: [UInt8]
+}
+
+// What `au` sends, each message handed to `take` on the audio thread: as bytes, or for
+// a host that takes event lists only.
+func listen(_ au: AUAudioUnit, lists: Bool, take: @escaping (Midi) -> Void) {
+  guard lists else {
+    au.midiOutputEventBlock = { time, cable, length, bytes in
+      take(Midi(time: time, cable: Int(cable), bytes: Array(UnsafeBufferPointer(start: bytes, count: length))))
+      return noErr
+    }
+    return
+  }
+  au.hostMIDIProtocol = ._1_0
+  au.midiOutputEventListBlock = { time, cable, list in
+    for packet in list.unsafeSequence() {
+      // MIDI 1.0 channel voice messages, a word each.
+      let word = packet.pointee.words.0
+      let status = UInt8(word >> 16 & 0xFF)
+      let bytes = [status, UInt8(word >> 8 & 0xFF), UInt8(word & 0xFF)]
+      let hasTwoBytes = [0xC0, 0xD0].contains(status & 0xF0)
+      take(Midi(time: time, cable: Int(cable), bytes: hasTwoBytes ? Array(bytes.prefix(2)) : bytes))
+    }
+    return noErr
+  }
+}
+
+// Sends MIDI 1.0 messages to `au`, as bytes or as event lists.
+func sender(_ au: AUAudioUnit, lists: Bool) -> (Int64, UInt8, [UInt8]) -> Void {
+  guard lists else {
+    let send = au.scheduleMIDIEventBlock!
+    return { time, cable, bytes in send(time, cable, bytes.count, bytes) }
+  }
+  let send = au.scheduleMIDIEventListBlock!
+  return { time, cable, bytes in
+    let last = bytes.count > 2 ? UInt32(bytes[2]) : 0
+    var word = 0x2000_0000 | UInt32(bytes[0]) << 16 | UInt32(bytes[1]) << 8 | last
+    var list = MIDIEventList()
+    let packet = MIDIEventListInit(&list, ._1_0)
+    _ = MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, packet, 0, 1, &word)
+    _ = send(time, cable, &list)
+  }
+}
+
+// The messages the host sends to the second input: notes, controllers, the pressure
+// and the bends of all 16 channels, each another one.
+func remoteMessage(_ i: Int) -> [UInt8] {
+  let value = UInt8(i % 128)
+  let channel = UInt8(i / 5 % 16)
+  switch i % 5 {
+  case 0: return [0x90 | channel, UInt8(i / 5 + 20), 100]
+  case 1: return [0x80 | channel, UInt8(i / 5 + 20), 0]
+  case 2: return [0xB0 | channel, 11, value]
+  case 3: return [0xD0 | channel, value]
+  default: return [0xE0 | channel, value, 64]
+  }
+}
+
+// Whether all numbers are one and the same, and this number.
+func only(_ numbers: [Int64]) -> (Bool, Int64) {
+  (Set(numbers).count == 1, numbers.first ?? -1)
+}
+
+func portNames(_ state: [String: Any]?) -> [String]? {
+  shellState(state)["ports"] as? [String]
+}
+
+func checkPorts() throws {
+  let remoteMessages = 200
+  let echoFrames: Int64 = 9600
+  let defaults = (1...64).map { String(format: "Port %02d", $0) }
+  let given = (1...64).map { $0 == 33 ? "Bässe 🎹" : "Out \($0)" }
+  report("portList", au.midiOutputNames == ["MIDI Out"] + defaults && au.virtualMIDICableCount == 2,
+         ["outputs": au.midiOutputNames.count, "cables": au.virtualMIDICableCount])
+  let unnamed = au.fullState
+  report("portStateUnnamed", portNames(unnamed) == nil && unnamed?["aud_state"] is String)
+
+  var told = 0
+  let observer = au.observe(\.midiOutputNames) { _, _ in told += 1 }
+  defer { observer.invalidate() }
+
+  let lock = NSLock()
+  var sent: [Midi] = []
+  let lists = arguments.contains("--lists")
+  listen(au, lists: lists) { message in
+    lock.lock()
+    sent.append(message)
+    lock.unlock()
+  }
+  // On the audio thread: a note at "MIDI In" that sets the gate of the oscillator, then,
+  // once the last output ended its note, the messages to the second input, one every
+  // eighth block, and a note at "MIDI In" among them.
+  var remote: [Midi] = []
+  var block = 0
+  var isRemoteOn = false
+  var inNote: Int64 = -1
+  let send = sender(au, lists: lists)
+  let live = try Live(unit) { start in
+    block += 1
+    if block == 2 { send(AUEventSampleTimeImmediate, 0, [0x90, 61, 100]) }
+    if block == 40 { send(AUEventSampleTimeImmediate, 0, [0x80, 61, 0]) }
+    if !isRemoteOn {
+      lock.lock()
+      isRemoteOn = sent.contains { $0.cable == 64 && $0.bytes[0] & 0xF0 == 0x80 }
+      lock.unlock()
+    }
+    guard isRemoteOn, remote.count < remoteMessages, block % 8 == 0 else { return }
+    let offset = Int64(remote.count * 37 % Live.frames)
+    let bytes = remoteMessage(remote.count)
+    send(AUEventSampleTimeImmediate + offset, 1, bytes)
+    remote.append(Midi(time: start + offset, cable: 1, bytes: bytes))
+    if remote.count == 100 {
+      inNote = start
+      send(AUEventSampleTimeImmediate, 0, [0x90, 61, 100])
+    }
+    if remote.count == 110 { send(AUEventSampleTimeImmediate, 0, [0x80, 61, 0]) }
+  }
+  try setEditorSettings("aud-port-check")
+  let seen = askEditor(rest: 0.5)
+  // The view is closed: the notes the editor holds end.
+  wait(0.5) { false }
+  live.stop()
+  let state = au.fullState
+  lock.lock()
+  let all = sent
+  lock.unlock()
+  func at(_ cable: Int, _ matches: ([UInt8]) -> Bool) -> [Midi] {
+    all.filter { $0.cable == cable && matches($0.bytes) }
+  }
+  report("portEditor", seen["done"] != nil && seen["error"] == nil && live.failedBlocks == 0
+           && seen["midiPorts"] as? Int == 64 && seen["hasRemoteInput"] as? Bool == true
+           && seen["mergesSources"] as? Bool == true && seen["editorStays"] as? Bool == false,
+         seen.filter { $0.key != "remoteAt" })
+  report("portNames", au.midiOutputNames == ["MIDI Out"] + given && told == 1,
+         ["told": told, "at33": au.midiOutputNames[33]])
+
+  // Each message at its output and its frame, and nowhere else.
+  let first = at(1) { $0 == [0x90, 60, 100] }.first?.time ?? -1
+  let inPlace = (1...64).filter { port in
+    let channel = UInt8((port - 1) % 16)
+    let on = first + Int64(port - 1)
+    return at(port) { $0[0] & 0x0F == channel && ($0[1] == 60 || $0[1] == 7 || $0[0] & 0xF0 == 0xD0 || $0 == [0xE0 | channel, 0, 96]) }
+      .filter { $0.time < first + 24100 } == [
+        Midi(time: on, cable: port, bytes: [0x90 | channel, 60, 100]),
+        Midi(time: on, cable: port, bytes: [0xB0 | channel, 7, 100]),
+        Midi(time: on, cable: port, bytes: [0xD0 | channel, 50]),
+        Midi(time: on, cable: port, bytes: [0xE0 | channel, 0, 96]),
+        Midi(time: on + 24000, cable: port, bytes: [0x80 | channel, 60, 0]),
+      ]
+  }
+  report("portNotes", first > 0 && inPlace.count == 64 && at(0) { _ in true }.isEmpty
+           && all.allSatisfy { $0.bytes[1] != 99 || $0.bytes[0] & 0xF0 != 0x90 },
+         ["outputs": inPlace.count, "has33": inPlace.contains(33), "has64": inPlace.contains(64),
+          "atMidiOut": at(0) { _ in true }.count])
+
+  // The second input: each message reached the editor with its position and came back
+  // at the frame it named; none played in the graph, and the note at "MIDI In" only there.
+  let isEcho = { (bytes: [UInt8]) in remote.contains { $0.bytes == bytes } }
+  let firstRemote = remote.first?.time ?? 0
+  let echoes = at(1, isEcho).filter { $0.time > firstRemote + echoFrames - 4800 }
+  let positions = (seen["remoteAt"] as? [Int] ?? []).map { Int64($0) }
+  let isComplete = echoes.map { $0.bytes } == remote.map { $0.bytes } && positions.count == remote.count
+  let (isOnTime, late) = only(zip(echoes, remote).map { $0.time - $1.time - echoFrames })
+  let (isPlaced, shift) = only(zip(positions, remote).map { $0 - $1.time })
+  report("remote", isComplete && isOnTime && late == 0 && isPlaced
+           && seen["late"] as? Int == 0 && seen["arrived"] as? Int == remoteMessages
+           && seen["remoteLost"] as? Int == 0,
+         ["sent": remote.count, "answered": echoes.count, "behind": late, "positionShift": shift])
+  let way = zip(at(2, isEcho).filter { $0.time >= firstRemote }, remote).map { $0.time - $1.time }.sorted()
+  report("remoteWay", way.count == remoteMessages && (way.last ?? 48000) < echoFrames,
+         ["medianFrames": way.isEmpty ? -1 : way[way.count / 2], "longestFrames": way.last ?? -1])
+  let note = Int(inNote)
+  let silence = live.peak(40 * Live.frames + 24000, note)
+  let sound = live.peak(note + 960, note + 4800)
+  let end = live.peak(note + 48000, live.samples.count)
+  report("remoteSilent", silence >= 0 && silence < 1e-4 && sound > 0.02 && end >= 0 && end < 1e-4,
+         ["atTheSecondInput": silence, "atMidiIn": sound, "after": end])
+
+  // One tone of two sources, as the output's rules say: 7 drops the second note on, 8
+  // strikes the tone again, 9 was told no sources.
+  func tone(_ port: Int) -> [[Int]] {
+    let events = at(port) { $0[0] & 0x0F == 2 && $0[1] == 61 && $0[0] & 0xF0 <= 0x90 }
+      .filter { $0.time > firstRemote }
+    let start = events.first?.time ?? 0
+    return events.map { [Int($0.time - start), Int($0.bytes[0] & 0xF0), Int($0.bytes[2])] }
+  }
+  let tones = [7, 8, 9].map(tone)
+  report("portMerge", tones.map { $0.map { [$0[0], $0[1]] } } == [
+    [[0, 0x90], [300, 0x80]],
+    [[0, 0x90], [100, 0x80], [100, 0x90], [300, 0x80]],
+    [[0, 0x90], [100, 0x90], [200, 0x80], [300, 0x80]],
+  ], ["tones": tones])
+
+  // 64 outputs take 100 timed controllers each, all within two blocks. The host's buffer
+  // has no room for so many: the rest comes with the next blocks, in its order, and
+  // counts as late.
+  let isRoom = { (bytes: [UInt8]) in bytes[0] & 0xF0 == 0xB0 && bytes[1] == 1 }
+  let lastEcho = echoes.last?.time ?? 0
+  let rooms = (1...64).map { port in at(port, isRoom).filter { $0.time > lastEcho } }
+  let roomStart = rooms.first?.first?.time ?? 0
+  let isFull = rooms.allSatisfy { room in
+    room.map { $0.bytes[2] } == (0..<100).map { UInt8($0) }
+      && zip(room, room.dropFirst()).allSatisfy { $0.time <= $1.time }
+  }
+  let perBlock = Dictionary(grouping: rooms.joined(), by: { $0.time / Int64(Live.frames) })
+  let roomEnd = rooms.joined().map { $0.time }.max() ?? 0
+  report("portRoom", isFull && seen["refused"] as? Int == 1
+           && (seen["overflowed"] as? Int ?? 0) > 1000,
+         ["controllers": rooms.map { $0.count }.reduce(0, +), "refused": seen["refused"] ?? -1,
+          "mostPerBlock": perBlock.map { $0.value.count }.max() ?? 0, "frames": roomEnd - roomStart,
+          "beyond": seen["overflowed"] ?? -1])
+
+  let held = (0...64).filter { port in
+    let notes = at(port) { $0[1] == 70 && $0[0] & 0xF0 <= 0x90 }.map { $0.bytes[0] }
+    return notes == [0x90, 0x80]
+  }
+  report("portHeld", held == [1, 33, 64], ["ended": held])
+
+  // A state without an editor: the names are back, and a host that asked before hears
+  // of them once. The state of an instance nobody named brings the defaults back.
+  guard let other = load().0?.auAudioUnit else {
+    report("portState", false)
+    return
+  }
+  let before = other.midiOutputNames
+  var heard = 0
+  let otherObserver = other.observe(\.midiOutputNames) { _, _ in heard += 1 }
+  defer { otherObserver.invalidate() }
+  other.fullState = state
+  wait(3) { heard > 0 }
+  wait(0.3) { false }
+  let after = other.midiOutputNames
+  let once = heard
+  other.fullState = state
+  wait(0.5) { false }
+  let again = heard
+  let isSaved = portNames(other.fullState) == given
+  other.fullState = unnamed
+  wait(3) { heard > again }
+  report("portState", before == ["MIDI Out"] + defaults && after == ["MIDI Out"] + given && once == 1
+           && again == 1 && isSaved && heard == 2 && other.midiOutputNames == ["MIDI Out"] + defaults
+           && portNames(other.fullState) == nil,
+         ["told": [once, again, heard], "second": after.dropFirst().first ?? ""])
+
+  // Fewer names than outputs, and an empty one: the others keep their default.
+  var strange = state ?? [:]
+  var shell = shellState(state)
+  shell["ports"] = ["A", "", "C"]
+  strange["aud_state"] = String(data: try JSONSerialization.data(withJSONObject: shell), encoding: .utf8)!
+  other.fullState = strange
+  wait(3) { heard > 2 }
+  report("portStateShort", other.midiOutputNames == ["MIDI Out", "A", "Port 02", "C"] + defaults.dropFirst(3),
+         ["fourth": other.midiOutputNames[4]])
 }
 
 func checkInput() throws {
@@ -421,8 +709,9 @@ if arguments.contains("--trial") {
   exit(failed ? 1 : 0)
 }
 
-if arguments.contains("--graph") || arguments.contains("--input") {
+if ["--graph", "--input", "--ports"].contains(where: arguments.contains) {
   do {
+    if arguments.contains("--ports") { try checkPorts() }
     if arguments.contains("--graph") { try checkGraph() }
     if arguments.contains("--input") { try checkInput() }
   } catch {
@@ -445,8 +734,10 @@ report("presets",
         "parameters": parameters.map { $0.identifier }])
 
 // The MIDI output a host offers as a MIDI source; the host's block takes
-// what the unit sends - the editor's notes, none here.
-report("midiOutput", au.midiOutputNames == ["MIDI Out"], ["names": au.midiOutputNames])
+// what the unit sends - the editor's notes, none here. The base class names 0 virtual
+// cables for a unit with the one input.
+report("midiOutput", au.midiOutputNames == ["MIDI Out"] && au.virtualMIDICableCount == 0,
+       ["names": au.midiOutputNames, "cables": au.virtualMIDICableCount])
 au.midiOutputEventBlock = { _, _, _, _ in noErr }
 
 // .............................................................................

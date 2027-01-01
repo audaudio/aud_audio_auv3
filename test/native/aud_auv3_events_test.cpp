@@ -9,6 +9,8 @@
 
 #include "aud_auv3_events.hpp"
 
+#include <vector>
+
 #include "aud_ump.h"
 #include "aud_auv3_harness.hpp"
 
@@ -62,6 +64,65 @@ int main() {
       expectEqual(midiBytesEvent(shortNote, 2, 0, &event), false);
       expectEqual(midiBytesEvent(data, 3, 0, &event), false);
       expectEqual(midiBytesEvent(nullptr, 3, 0, &event), false);
+    });
+  });
+
+  group("remoteBytesEvent", [] {
+    test("keeps the bytes and the position", [] {
+      const uint8_t bytes[] = {0x9F, 60, 100};
+      RemoteEvent event;
+      expectEqual(remoteBytesEvent(bytes, 3, 123456789012, &event), true);
+      expectEqual(event.size, 3);
+      expectEqual(event.bytes[0], 0x9F);
+      expectEqual(event.bytes[1], 60);
+      expectEqual(event.bytes[2], 100);
+      expectEqual(event.at, int64_t{123456789012});
+    });
+    test("a channel pressure has two bytes", [] {
+      const uint8_t bytes[] = {0xD3, 50, 99};
+      RemoteEvent event;
+      event.bytes[2] = 7;
+      expectEqual(remoteBytesEvent(bytes, 3, 0, &event), true);
+      expectEqual(event.size, 2);
+      expectEqual(event.bytes[1], 50);
+      expectEqual(event.bytes[2], 0);
+    });
+    test("refuses system messages, missing bytes and no status", [] {
+      RemoteEvent event;
+      const uint8_t clock[] = {0xF8};
+      const uint8_t shortNote[] = {0x90, 60};
+      const uint8_t data[] = {60, 100, 0};
+      expectEqual(remoteBytesEvent(clock, 1, 0, &event), false);
+      expectEqual(remoteBytesEvent(shortNote, 2, 0, &event), false);
+      expectEqual(remoteBytesEvent(data, 3, 0, &event), false);
+      expectEqual(remoteBytesEvent(nullptr, 3, 0, &event), false);
+    });
+  });
+
+  group("remoteUmpEvents", [] {
+    test("hands on the MIDI 1.0 messages of a packet", [] {
+      // A note on, a MIDI 2.0 note on of two words, a clock, a bend.
+      uint32_t words[5];
+      words[0] = aud_ump_midi1_word(0, 0x91, 60, 100);
+      aud_ump_midi2_note(0, 1, 1, 62, 0x8000, 0, 0, &words[1]);
+      words[3] = 0x10F80000;
+      words[4] = aud_ump_midi1_word(0, 0xE2, 1, 96);
+      std::vector<RemoteEvent> events;
+      remoteUmpEvents(words, 5, 77, [&](const RemoteEvent& e) { events.push_back(e); });
+      expectEqual(events.size(), size_t{2});
+      expectEqual(events[0].bytes[0], 0x91);
+      expectEqual(events[0].bytes[2], 100);
+      expectEqual(events[1].bytes[0], 0xE2);
+      expectEqual(events[1].bytes[2], 96);
+      expectEqual(events[1].at, int64_t{77});
+    });
+    test("stops at a message cut short", [] {
+      uint32_t spare[2];
+      aud_ump_midi2_note(0, 0, 1, 64, 0x8000, 0, 0, spare);
+      const uint32_t words[2] = {aud_ump_midi1_word(0, 0x80, 60, 0), spare[0]};
+      int count = 0;
+      remoteUmpEvents(words, 2, 0, [&](const RemoteEvent&) { ++count; });
+      expectEqual(count, 1);
     });
   });
 

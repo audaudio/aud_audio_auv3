@@ -7,9 +7,10 @@
 // What an Audio Unit host hands the render block, as the graph takes it
 // (ticket 64): the sample offset of an event in the block, MIDI 1.0
 // messages and UMP packets as events on the graph's event input (port 0),
-// and the host's musical context and transport state as the host transport
-// of aud_audio_plugin; and what the render block hands the host's MIDI
-// output, as MIDI 1.0 bytes or a UMP word. Plain C++ without Apple's types,
+// or as messages of the second MIDI input, which the editor gets, and the
+// host's musical context and transport state as the host transport of
+// aud_audio_plugin; and what the render block hands the host's MIDI output,
+// as MIDI 1.0 bytes or a UMP word. Plain C++ without Apple's types,
 // so that the native tests cover it; the realtime thread calls it, nothing
 // allocates.
 
@@ -17,6 +18,8 @@
 #define AUD_AUV3_EVENTS_HPP
 
 #include <cstdint>
+
+#include "aud_ump.h"
 
 #include "aud_auv3_shared.hpp"
 
@@ -41,6 +44,39 @@ bool midiBytesEvent(const uint8_t* bytes, uint32_t length, uint32_t offset,
 // message cut short by the packet's end is dropped.
 uint32_t umpEvents(const uint32_t* words, uint32_t count, uint32_t offset,
                    AudEvent* out, uint32_t capacity);
+
+// #############################################################################
+// The virtual MIDI cable of the second input.
+constexpr uint8_t kRemoteCable = 1;
+
+// #############################################################################
+// Writes a MIDI 1.0 channel voice message of `length` bytes that arrived at the
+// second input at the sample position `at` of the graph to `out`; false for
+// what midiBytesEvent does not take.
+bool remoteBytesEvent(const uint8_t* bytes, uint32_t length, int64_t at,
+                      RemoteEvent* out);
+
+// #############################################################################
+// Hands each MIDI 1.0 channel voice message in `words` (a packet of a MIDI event
+// list) that arrived at the second input at `at` to `take(RemoteEvent)`. Others
+// are passed over: the unit names no protocol, so a host's MIDI 2.0 comes to it
+// as bytes.
+template <class Take>
+void remoteUmpEvents(const uint32_t* words, uint32_t count, int64_t at, Take take) {
+  uint32_t next = 0;
+  while (next < count) {
+    const uint32_t word = words[next];
+    const uint32_t size = aud_ump_word_count(word);
+    if (size == 0 || next + size > count) return;
+    next += size;
+    if (aud_ump_message_type(word) != AUD_UMP_TYPE_MIDI1_CHANNEL_VOICE) continue;
+    const uint8_t bytes[3] = {static_cast<uint8_t>(word >> 16),
+                              static_cast<uint8_t>(aud_ump_midi1_data1(word)),
+                              static_cast<uint8_t>(aud_ump_midi1_data2(word))};
+    RemoteEvent event;
+    if (remoteBytesEvent(bytes, sizeof(bytes), at, &event)) take(event);
+  }
+}
 
 // #############################################################################
 // What the host's musical context block tells; `valid` is false when the

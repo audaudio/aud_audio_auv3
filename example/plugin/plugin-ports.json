@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "name": "Aud Example Ports",
+  "vendor": "audaudio",
+  "version": "0.2.0",
+  "bundleId": "com.example.audAudioAuv3Ports",
+  "packages": [],
+  "inputs": 1,
+  "midiPorts": 64,
+  "remoteInput": "Aud Remote",
+  "document": "document.json",
+  "presets": "presets.json",
+  "parameters": [
+    {
+      "node": "filter",
+      "param": "cutoff",
+      "name": "Cutoff"
+    },
+    {
+      "node": "out",
+      "param": "master",
+      "name": "Volume"
+    }
+  ],
+  "controls": [],
+  "auv3": {
+    "type": "aumu",
+    "subtype": "AExp",
+    "manufacturer": "Demo",
+    "description": "The example of aud_audio_auv3 with MIDI ports",
+    "tags": [
+      "Synthesizer"
+    ],
+    "cacheBudgetMB": {
+      "macos": 256,
+      "ios": 96
+    },
+    "editorEntrypoint": "auv3EditorMain"
+  }
+}

@@ -13,7 +13,11 @@
 //
 //   node scripts/host.js [--sign <identity>] [--presets n] [--validate]
 //     [--editor seconds] [--play seconds] [--skip-build] [--app-group <id>]
+//   node scripts/host.js --ports --sign <identity> [--validate]
 //   node scripts/host.js --trial --sign <identity>
+//
+// --ports does the same with the example as example/plugin/plugin-ports.json configures
+// it, with 64 MIDI outputs behind "MIDI Out" and a second MIDI input, and checks these.
 //
 // --trial does the same with the unit of test/trial instead of the shell and checks
 // its MIDI outputs and cables. The unit stays registered under the name "Aud Port
@@ -89,24 +93,48 @@ function renameFor(sign, app) {
   buddy(`Set :CFBundleIdentifier ${id}.s${core.hashOf([sign]).slice(0, 8)}`);
 }
 
+// What a run builds and checks: the configuration of the unit, and the name that
+// keeps its app apart from those of the other runs.
+function variantOf(argv) {
+  const configs = path.join(root, 'example', 'plugin');
+  if (argv.includes('--trial')) return { name: 'trial', config: trialConfig };
+  if (argv.includes('--ports')) {
+    return { name: 'ports', config: path.join(configs, 'plugin-ports.json') };
+  }
+  return { name: '', config: path.join(configs, 'plugin.json') };
+}
+
+// Runs Apple's auval on the unit of `config` as each of `types`; false when one fails.
+function validate(config, types) {
+  let isValid = true;
+  for (const type of types) {
+    const { subtype, manufacturer } = config.auv3;
+    const auval = spawnSync('auval', ['-strict', '-v', type, subtype, manufacturer], { encoding: 'utf8' });
+    const passed = /AU VALIDATION SUCCEEDED/.test(auval.stdout);
+    console.log(JSON.stringify({ check: 'auval', type, ok: passed }));
+    if (passed) continue;
+    console.log(auval.stdout.split('\n').filter((line) => /FAIL|ERROR|WARNING/i.test(line)).join('\n'));
+    isValid = false;
+  }
+  return isValid;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const sign = option(argv, '--sign', '-');
   const appGroup = option(argv, '--app-group');
-  const isTrial = argv.includes('--trial');
-  const config = readConfig(
-    isTrial ? trialConfig : path.join(root, 'example', 'plugin', 'plugin.json'),
-  );
-  const out = path.join(root, 'build', isTrial ? 'auv3-trial' : 'auv3');
+  const variant = variantOf(argv);
+  const config = readConfig(variant.config);
+  const out = path.join(root, 'build', ['auv3', variant.name].filter(Boolean).join('-'));
   const app = path.join(out, 'example', 'aud_audio_auv3_example.app');
   if (!argv.includes('--skip-build')) {
     core.removePath(app);
     fs.mkdirSync(path.dirname(app), { recursive: true });
     core.run('ditto', [exampleApp(), app]);
-    renameFor(isTrial ? `trial ${sign}` : sign, app);
+    renameFor([variant.name, sign].filter(Boolean).join(' '), app);
     const group = appGroup ? ['--app-group', appGroup] : [];
-    const trial = isTrial ? ['--trial'] : [];
-    await build(parseArgs([...trial, '--out', out, '--appex', '--app', app, '--sign', sign, ...group]));
+    const what = variant.name === 'trial' ? ['--trial'] : ['--config', variant.config];
+    await build(parseArgs([...what, '--out', out, '--appex', '--app', app, '--sign', sign, ...group]));
   }
   // The app leaves a file for the unit in the folder both share.
   if (appGroup) {
@@ -129,7 +157,15 @@ async function main() {
   const types = componentTypes(config);
   const type = types[0];
   const checks = (more) => spawnSync(host, more, { stdio: 'inherit' }).status === 0;
-  if (isTrial) process.exit(checks([type, subtype, manufacturer, '--trial']) ? 0 : 1);
+  if (variant.name) {
+    let passed = checks([type, subtype, manufacturer, `--${variant.name}`]);
+    // A host may speak in MIDI event lists instead of bytes.
+    if (variant.name === 'ports' && !checks([type, subtype, manufacturer, '--ports', '--lists'])) {
+      passed = false;
+    }
+    if (argv.includes('--validate') && !validate(config, types)) passed = false;
+    process.exit(passed ? 0 : 1);
+  }
   const started = new Date(Date.now() - 1000);
   const args = [type, subtype, manufacturer, '--presets', option(argv, '--presets', '1000'), '--editor', option(argv, '--editor', '1')];
   if (option(argv, '--play')) args.push('--play', option(argv, '--play'));
@@ -157,16 +193,7 @@ async function main() {
     console.log(JSON.stringify({ check: 'editorHello', ok: Boolean(hello), line: hello?.replace(/^.*\] /, '') ?? '' }));
     if (!hello) failed = true;
   }
-  if (argv.includes('--validate')) {
-    for (const each of types) {
-      const auval = spawnSync('auval', ['-strict', '-v', each, subtype, manufacturer], { encoding: 'utf8' });
-      const passed = /AU VALIDATION SUCCEEDED/.test(auval.stdout);
-      console.log(JSON.stringify({ check: 'auval', type: each, ok: passed }));
-      if (passed) continue;
-      console.log(auval.stdout.split('\n').filter((line) => /FAIL|ERROR|WARNING/i.test(line)).join('\n'));
-      failed = true;
-    }
-  }
+  if (argv.includes('--validate') && !validate(config, types)) failed = true;
   if (failed) process.exit(1);
 }
 

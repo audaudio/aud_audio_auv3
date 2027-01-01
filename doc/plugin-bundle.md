@@ -25,6 +25,10 @@ section:
   // 1 lists the unit as a music effect with an audio input as well; the
   // document then has "inputChannels": [2].
   "inputs": 1,
+  // The MIDI outputs behind "MIDI Out", 0 to 255, which the editor names, and a second
+  // MIDI input, whose messages reach the editor and never the graph. None by default.
+  "midiPorts": 64,
+  "remoteInput": "Aud Remote",
   // The app group of app and extension: its container is `shared:`.
   "appGroup": "TEAMID.com.example.audAudioAuv3Example",
   // The content inside the extension (macOS, then iOS): the sandbox lets
@@ -116,6 +120,20 @@ same for macOS without Xcode, for the package's tests.
 changes at their sample offsets, the host's musical context and transport
 state, offline rendering that waits for a preset to load.
 
+With `midiPorts` `MIDIOutputNames` lists "MIDI Out" and the further outputs, "Port 01"
+and so on until the editor names them. An output is the virtual cable of the MIDI the
+unit hands to the host's MIDI output block. New names go out through key-value
+observing, and the state keeps them. With `remoteInput` the unit has two virtual MIDI
+cables in: cable 0 plays the graph, cable 1 reaches the editor. An Audio Unit has no
+place for the name of an input, so the text only says that there is one.
+
+The MIDI buffer of a host took 341 messages a block by default when it was measured. A
+unit with many outputs asks for more, 16 per output; what finds no room leaves with the
+next block, and a note that plays the graph as well sounds with it.
+
+The tail a unit reports is that of its graph, also with ports: Logic Pro and Loopy Pro
+render a silent unit with any tail. A host that stops a silent one stops its outputs too.
+
 ## The editor
 
 `src/aud_auv3_view_controller.mm` starts Flutter inside the extension when
@@ -123,5 +141,6 @@ the view appears - one `FlutterEngineGroup` per process on iOS, an engine
 per view on macOS - at `editorEntrypoint` with the argument
 `--aud-auv3-instance=<n>`. The editor connects with `AudAuv3Shell`
 (`lib/`), says hello and speaks the shell protocol of `aud_audio_plugin`
-through `dart:ffi`: the welcome, preset choices, its MIDI and its settings;
-the notes it holds end when its view goes.
+through `dart:ffi`: the welcome, preset choices, its MIDI, the names of the MIDI
+outputs and its settings; the notes it holds end when its view goes, each at its
+output.
