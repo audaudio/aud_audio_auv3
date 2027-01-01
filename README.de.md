@@ -90,6 +90,20 @@ if (message is AudShellRemoteMidi) {
 }
 ```
 
+Als Musik-Effekt hat eine Unit die Audio-Eingänge, nach denen ihre `plugin.json` fragt,
+bis zu sechzehn. Der Editor verbindet sie wie jeden Eingang seines Graphs und hört,
+welche davon der Host eingeschaltet hat:
+
+```dart
+if (welcome.audioInputs >= 3) {
+  // Input 3 is the input bus 2 of the graph.
+  graph.transaction((tx) => tx.connect(graph.io, node, fromBus: 2));
+}
+if (message is AudShellAudioInputs) {
+  // message.on: the inputs the host has enabled, from 1
+}
+```
+
 Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen Knoten des
 Graphen, ihre Container-App für macOS und iOS und ein Editor mit ihren Presets
 und vier Tasten. Zwei Knöpfe ergänzen eine Stimme im Graphen der Unit und
