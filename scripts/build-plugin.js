@@ -223,11 +223,11 @@ function xml(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// The types the extension lists its unit under: an instrument with an audio
-// input is a music effect as well, because hosts give audio to that type only.
+// The types the extension lists its unit under: an instrument with audio inputs
+// is a music effect as well, because hosts give audio to that type only.
 function componentTypes(config) {
   const { type } = config.auv3;
-  return config.inputs === 1 && type === 'aumu' ? ['aumu', 'aumf'] : [type];
+  return config.inputs > 0 && type === 'aumu' ? ['aumu', 'aumf'] : [type];
 }
 
 // The units the extension lists, each with its name, type, subtype, manufacturer,

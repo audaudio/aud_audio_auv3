@@ -5,10 +5,18 @@
 ### Added
 
 - Add a trial unit for audio inputs
+- Put two trial units into one extension
+- Show the switches and the log of a trial unit in its view
+- Write the log of the trial units into a file as well
 
-Put two trial units into one extension
-Show the switches and the log of a trial unit in its view
-Write the log of the trial units into a file as well
+### Changed
+
+- Give a music effect up to sixteen stereo audio inputs
+
+Tell the editor which inputs the host has enabled
+Keep the first input as it was
+Show short tones in the view of the trial unit
+Say what Loopy Pro and Logic Pro do with the inputs
 
 ## 1.2.0 - 2027-01-01
 

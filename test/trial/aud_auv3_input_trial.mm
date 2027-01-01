@@ -71,6 +71,8 @@ struct Input {
   std::atomic<uint32_t> ownBuffers{0};
   std::atomic<OSStatus> status{noErr};
   std::atomic<float> peak{0};
+  // Since the view looked last: it must not miss a short tone between two looks.
+  std::atomic<float> shown{0};
   // For the parameters.
   std::atomic<float> level{0};
   std::atomic<int64_t> delay{-1};
@@ -163,8 +165,10 @@ struct State {
       input.lastLoud = at;
     }
     input.level.store(peak, std::memory_order_relaxed);
-    if (peak > input.peak.load(std::memory_order_relaxed)) {
-      input.peak.store(peak, std::memory_order_relaxed);
+    for (std::atomic<float>* held : {&input.peak, &input.shown}) {
+      if (peak > held->load(std::memory_order_relaxed)) {
+        held->store(peak, std::memory_order_relaxed);
+      }
     }
   }
 
@@ -515,7 +519,7 @@ NSString* listOf(uint32_t inputs) {
   NSMutableString* text = [NSMutableString string];
   const uint32_t enabled = _state->enabled.load();
   for (int b = 0; b < kInputs; ++b) {
-    const float level = decibels(_state->inputs[b].level.load());
+    const float level = decibels(_state->inputs[b].shown.exchange(0));
     const int bars = std::clamp(static_cast<int>((level + 60) / 3), 0, 20);
     const int64_t delay = _state->inputs[b].delay.load();
     [text appendFormat:@"Input %02d %@ %@%@ %@\n", b + 1, enabled >> b & 1 ? @"on " : @"off",

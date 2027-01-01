@@ -14,10 +14,14 @@
 //   node scripts/host.js [--sign <identity>] [--presets n] [--validate]
 //     [--editor seconds] [--play seconds] [--skip-build] [--app-group <id>]
 //   node scripts/host.js --ports --sign <identity> [--validate]
+//   node scripts/host.js --inputs --sign <identity> [--validate]
 //   node scripts/host.js --trial --sign <identity> [--validate]
 //
 // --ports does the same with the example as example/plugin/plugin-ports.json configures
 // it, with 64 MIDI outputs behind "MIDI Out" and a second MIDI input, and checks these.
+//
+// --inputs does the same with the unit of test/host/inputs, whose music effect has 16
+// audio inputs, each at a level of its own, and checks these.
 //
 // --trial does the same with the units of test/trial instead of the shell and checks the
 // MIDI outputs and cables of the one and the audio inputs of the other. They stay
@@ -102,6 +106,9 @@ function variantOf(argv) {
   if (argv.includes('--ports')) {
     return { name: 'ports', config: path.join(configs, 'plugin-ports.json') };
   }
+  if (argv.includes('--inputs')) {
+    return { name: 'inputs', config: path.join(root, 'test', 'host', 'inputs', 'plugin.json') };
+  }
   return { name: '', config: path.join(configs, 'plugin.json') };
 }
 
@@ -162,9 +169,11 @@ async function main() {
     if (variant.name === 'ports' && !checks([type, subtype, manufacturer, '--ports', '--lists'])) {
       passed = false;
     }
-    if (variant.name === 'trial') {
+    // The trial units are two, and the unit with inputs is a music effect as well.
+    if (['trial', 'inputs'].includes(variant.name)) {
       for (const unit of units.slice(1)) {
-        if (!checks([unit.type, unit.subtype, unit.manufacturer, '--trial'])) passed = false;
+        const more = [unit.type, unit.subtype, unit.manufacturer, `--${variant.name}`];
+        if (!checks(more)) passed = false;
       }
     }
     if (argv.includes('--validate') && !validate(units)) passed = false;

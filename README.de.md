@@ -121,9 +121,21 @@ je Schlag, jeder eine andere Taste, der andere gibt den Ausgängen neue Namen.
   schreibt seine Hinweise und die jedes Dart-Pakets in
   `App.framework/flutter_assets/NOTICES.Z`
 
-- Hosts geben Audio nur an einen Musik-Effekt: Mit `inputs` 1 in `plugin.json`
-  steht die Unit zweimal in der Liste, als Instrument (`aumu`), dessen Eingang
-  still ist, und als Musik-Effekt (`aumf`)
+- Hosts geben nur einem Musik-Effekt Audio: Mit `inputs` in der `plugin.json`, bis zu
+  16, steht die Unit zweimal in der Liste, als Instrument (`aumu`) ohne Eingang und als
+  Musik-Effekt (`aumf`) mit allen
+- Der erste Eingang ist immer zu hören, die anderen, solange der Host sie eingeschaltet
+  hat. Den ersten schalten Hosts ein, ob etwas dorthin geleitet wird oder nicht; nur sein
+  Pegel sagt es
+- Was ein Host mit den Eingängen tut, liegt bei ihm. Loopy Pro 2.2 bietet alle 16 an, als
+  „Bus 1“ bis „Bus 16“ statt mit ihren Namen, und schaltet einen mit seinem Weg ein.
+  Logic Pro 13.0 bietet eine Quelle an, „Sidechain“, die am ersten Eingang ankommt
+- Ein Instrument, das die Unit spielt, kommt einen Block des Hosts später an einem
+  Eingang zurück. In Loopy Pro beginnt es mit diesem Block, wo auch immer die Note in
+  ihrem Block lag: Eine Note am Anfang eines Blocks kommt nach genau einem zurück, andere
+  bis zu einem Block früher
+- Ein Projekt mit dem Graphen einer Unit mit mehreren Eingängen spielt in einer Unit vor
+  1.3.0 mit deren eigenem Graphen; der gesicherte bleibt im Projekt
 - Ein von einem Editor geänderter Graph steht mit seinem Dokument in `fullState`;
   Units vor 1.1.0 lehnen diesen Zustand ab
 - Der Editor endet mit seiner Ansicht; `editorLifetime` aus `plugin.json` wird
@@ -202,6 +214,9 @@ macOS, registriert sie und startet den Test-Host
 eigenen Prozesses lädt: Presets, Rendering, Zustand, zwei Instanzen,
 Echtzeit-Blöcke, der MIDI-Ausgang und der Editor; `--validate` startet
 zusätzlich `auval`, `--play <seconds>` spielt live im Echtzeit-Modus.
+`host.js --inputs --sign "<identity>" --validate` nimmt die Unit aus `test/host/inputs`
+und prüft, dass jeder von 16 Eingängen an seinem Bus des Graphs ankommt, dass ein vom
+Host ausgeschalteter still ist und dass der Editor davon erfährt.
 `host.js --ports --sign "<identity>" --validate` tut dasselbe mit „Aud Example
 Ports“ und prüft die Ausgänge, ihre Namen, den Zustand und den zweiten Eingang, einmal
 in MIDI-Bytes und einmal in MIDI-Ereignislisten. `host.js --trial --sign

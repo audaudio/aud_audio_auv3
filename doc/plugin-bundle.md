@@ -22,8 +22,9 @@ section:
   "packages": [],
   "document": "document.json",
   "presets": "presets.json",
-  // 1 lists the unit as a music effect with an audio input as well; the
-  // document then has "inputChannels": [2].
+  // The stereo audio inputs, 0 to 16. With any the unit is listed as a music effect
+  // as well, which has them: "Input", or "Input 01" and so on. The document names the
+  // first one at least: "inputChannels": [2].
   "inputs": 1,
   // The MIDI outputs behind "MIDI Out", 0 to 255, which the editor names, and a second
   // MIDI input, whose messages reach the editor and never the graph. None by default.
@@ -119,6 +120,12 @@ same for macOS without Xcode, for the package's tests.
 `aud_state`, the host's MIDI 1.0 and UMP events and scheduled parameter
 changes at their sample offsets, the host's musical context and transport
 state, offline rendering that waits for a preset to load.
+
+With `inputs` the music effect has as many input buses, and input n is the input bus
+n - 1 of the graph. The first is pulled for every block, the others while the host has
+them enabled, which a host may change at any time; the rest is silence. The editor hears
+which are enabled. At 4,096 frames 16 inputs take 0.6 MB of memory per instance more
+than one.
 
 With `midiPorts` `MIDIOutputNames` lists "MIDI Out" and the further outputs, "Port 01"
 and so on until the editor names them. An output is the virtual cable of the MIDI the

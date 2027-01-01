@@ -26,9 +26,12 @@
 //   parameter changes at their sample offsets, the notes of the editor at
 //   the block's start, the host's musical context and transport state as
 //   the graph's transport; offline, a block waits for its preset to load.
-// - Audio input: a plugin with `inputs` 1 is there twice, as an instrument
-//   (aumu), which hosts give no audio, and as a music effect (aumf) with an
-//   input bus.
+// - Audio inputs: a plugin with `inputs` is there twice, as an instrument
+//   (aumu), which hosts give no audio and which has none of them, and as a music
+//   effect (aumf) with as many stereo input buses: "Input", or "Input 01" and so
+//   on for more. Input n is the input bus n - 1 of the graph. The first one is
+//   pulled always, the others while the host has them enabled; one that is not
+//   pulled, or that the host has nothing for, is silence.
 // - MIDI output "MIDI Out": the editor's notes reach the host at the frame
 //   they reach the graph, or only the host, through the host's MIDI output
 //   block, or its MIDI event list block when it sets only that one.
@@ -54,8 +57,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // .............................................................................
 // [main] An editor of the protocol version `version` shows its view: from now on
-// it hears the transport and may use the graph, and from version 5 on it hears
-// the second MIDI input and what its MIDI lost. `send` gets each message as JSON
+// it hears the transport and may use the graph, from version 5 on it hears the
+// second MIDI input and what its MIDI lost, and from version 7 on which audio
+// inputs the host has enabled. `send` gets each message as JSON
 // text, on a thread of the unit, until -disconnectEditor.
 - (void)connectEditorOfVersion:(NSInteger)version send:(void (^)(const char* json))send;
 
@@ -100,6 +104,14 @@ NS_ASSUME_NONNULL_BEGIN
 // .............................................................................
 // Whether the unit has a second MIDI input, at the virtual cable 1.
 @property(nonatomic, readonly) BOOL hasRemoteInput;
+
+// .............................................................................
+// The number of audio inputs: 0 for the instrument, which no host gives audio.
+@property(nonatomic, readonly) NSUInteger audioInputs;
+
+// .............................................................................
+// The audio inputs the host has enabled, from 1.
+@property(nonatomic, readonly) NSArray<NSNumber*>* audioInputsOn;
 
 // .............................................................................
 // [main] The settings of the editor as the editor wrote them; kept with the
