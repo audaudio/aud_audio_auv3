@@ -11,12 +11,11 @@
 
 ### Changed
 
-- Give a music effect up to sixteen stereo audio inputs
-
-Tell the editor which inputs the host has enabled
-Keep the first input as it was
-Show short tones in the view of the trial unit
-Say what Loopy Pro and Logic Pro do with the inputs
+- Give a music effect up to sixteen stereo audio inputs; a project with the graph of such
+  a unit plays in an older version with the graph of that one
+- Tell the editor which inputs the host has enabled
+- Keep the first input as it was, now under the name "Input"
+- Say what Loopy Pro and Logic Pro do with the inputs
 
 ## 1.2.0 - 2027-01-01
 
