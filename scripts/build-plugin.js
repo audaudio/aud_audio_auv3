@@ -31,12 +31,12 @@
 //       [--package-config <.dart_tool/package_config.json>]
 //       [--platform macos|ios|ios-simulator]...   (default: macos)
 //       [--out <directory>] [--appex --app <App.app> [--sign <identity>]]
-//   node scripts/build-plugin.js --trial ...           the unit of test/trial
+//   node scripts/build-plugin.js --trial ...           the units of test/trial
 //
-// --trial builds the unit of test/trial instead of the shell, which writes down
-// what a host does with MIDI outputs and cables; its options are the same. An app
-// that includes the xcconfig of its --out holds the trial then: the example on a
-// device after `--trial --platform ios`.
+// --trial builds the units of test/trial instead of the shell, which write down what
+// a host does with MIDI outputs and cables and with audio inputs; its options are the
+// same. An app that includes the xcconfig of its --out holds them then: the example on
+// a device after `--trial --platform ios`.
 
 'use strict';
 
@@ -75,7 +75,8 @@ const core = pluginBuildOf(
 
 const buildDir = path.join(root, '.dart_tool', 'auv3-build');
 const exampleConfig = path.join(root, 'example', 'plugin', 'plugin.json');
-const trialConfig = path.join(root, 'test', 'trial', 'plugin.json');
+const trialDir = path.join(root, 'test', 'trial');
+const trialConfig = path.join(trialDir, 'plugin.json');
 
 // The shell's own sources.
 const shellSources = [
@@ -188,8 +189,11 @@ function readConfig(file) {
     }
   }
   const auv3 = config.auv3 ?? {};
-  for (const key of ['type', 'subtype', 'manufacturer']) {
-    if (!fourCharCode.test(auv3[key] ?? '')) {
+  for (const [key, code] of [
+    ['manufacturer', auv3.manufacturer],
+    ...(auv3.units ?? [auv3]).flatMap(({ type, subtype }) => [['type', type], ['subtype', subtype]]),
+  ]) {
+    if (!fourCharCode.test(code ?? '')) {
       throw new Error(`${file}: auv3.${key} must be four characters`);
     }
   }
@@ -219,18 +223,33 @@ function xml(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// The types the extension lists its unit under: an instrument with an audio
-// input is a music effect as well, because hosts give audio to that type only.
+// The types the extension lists its unit under: an instrument with audio inputs
+// is a music effect as well, because hosts give audio to that type only.
 function componentTypes(config) {
   const { type } = config.auv3;
-  return config.inputs === 1 && type === 'aumu' ? ['aumu', 'aumf'] : [type];
+  return config.inputs > 0 && type === 'aumu' ? ['aumu', 'aumf'] : [type];
+}
+
+// The units the extension lists, each with its name, type, subtype, manufacturer,
+// description and tags: the shell's under each of its types, or those that
+// `auv3.units` names one by one.
+function unitsOf(config) {
+  const { manufacturer, units } = config.auv3;
+  const listed = units ?? componentTypes(config).map((type) => ({ ...config.auv3, type }));
+  return listed.map((unit) => ({
+    name: unit.name ?? config.name,
+    type: unit.type,
+    subtype: unit.subtype,
+    manufacturer,
+    description: unit.description ?? unit.name ?? config.name,
+    tags: unit.tags ?? ['Synthesizer'],
+  }));
 }
 
 // The extension's Info.plist; `fixed` gives the values Xcode would expand
 // from the target's build settings.
 function infoPlist(config, fixed = null) {
   const value = (setting, fallback) => (fixed ? fixed[setting] ?? fallback : `$(${setting})`);
-  const tags = (config.auv3.tags ?? ['Synthesizer']).map((tag) => `\t\t\t\t\t\t<string>${xml(tag)}</string>`);
   const platformKeys = fixed
     ? `\t<key>LSMinimumSystemVersion</key>\n\t<string>12.0</string>\n`
     : '';
@@ -239,25 +258,25 @@ function infoPlist(config, fixed = null) {
   const editorKey = config.auv3.editorEntrypoint
     ? `\t<key>AudAuv3EditorEntrypoint</key>\n\t<string>${xml(config.auv3.editorEntrypoint)}</string>\n`
     : '';
-  const components = componentTypes(config)
+  const components = unitsOf(config)
     .map(
-      (type) => `\t\t\t\t<dict>
+      (unit) => `\t\t\t\t<dict>
 \t\t\t\t\t<key>description</key>
-\t\t\t\t\t<string>${xml(config.auv3.description ?? config.name)}</string>
+\t\t\t\t\t<string>${xml(unit.description)}</string>
 \t\t\t\t\t<key>manufacturer</key>
-\t\t\t\t\t<string>${xml(config.auv3.manufacturer)}</string>
+\t\t\t\t\t<string>${xml(unit.manufacturer)}</string>
 \t\t\t\t\t<key>name</key>
-\t\t\t\t\t<string>${xml(`${config.vendor}: ${config.name}`)}</string>
+\t\t\t\t\t<string>${xml(`${config.vendor}: ${unit.name}`)}</string>
 \t\t\t\t\t<key>sandboxSafe</key>
 \t\t\t\t\t<true/>
 \t\t\t\t\t<key>subtype</key>
-\t\t\t\t\t<string>${xml(config.auv3.subtype)}</string>
+\t\t\t\t\t<string>${xml(unit.subtype)}</string>
 \t\t\t\t\t<key>tags</key>
 \t\t\t\t\t<array>
-${tags.join('\n')}
+${unit.tags.map((tag) => `\t\t\t\t\t\t<string>${xml(tag)}</string>`).join('\n')}
 \t\t\t\t\t</array>
 \t\t\t\t\t<key>type</key>
-\t\t\t\t\t<string>${xml(type)}</string>
+\t\t\t\t\t<string>${xml(unit.type)}</string>
 \t\t\t\t\t<key>version</key>
 \t\t\t\t\t<integer>${componentVersion(config.version)}</integer>
 \t\t\t\t</dict>`,
@@ -307,7 +326,7 @@ ${components}
 // The xcconfig an app's extension target includes: the library of the
 // platform it builds for, linked whole, and the generated Info.plist.
 function xcconfig(out, isTrial) {
-  // The trial has no editor.
+  // The trial units have no editor.
   const editor = isTrial
     ? []
     : [
@@ -361,14 +380,14 @@ function writeLibrary(options, platform, objects) {
   return library;
 }
 
-// The unit of test/trial, which needs nothing of the engine.
+// The units of test/trial, which need nothing of the engine.
 async function buildTrialLibrary(options, platform) {
   const objects = await core.compileAll(
     'clang++',
     [...platforms[platform](), '-O2', '-fvisibility=hidden', '-fapplication-extension'],
-    [path.join(root, 'test', 'trial', 'aud_auv3_port_trial.mm')],
+    ['trial', 'port_trial', 'input_trial'].map((name) => path.join(trialDir, `aud_auv3_${name}.mm`)),
     path.join(buildDir, platform, 'trial'),
-    '',
+    core.headersHash([trialDir]),
   );
   return { library: writeLibrary(options, platform, objects), recipes: [] };
 }
@@ -563,7 +582,7 @@ module.exports = {
   frameworks,
   readConfig,
   componentVersion,
-  componentTypes,
+  unitsOf,
   infoPlist,
   build,
   parseArgs,

@@ -13,6 +13,7 @@ import 'package:flutter/widgets.dart';
 
 import 'box.dart';
 import 'graph_check.dart';
+import 'input_check.dart';
 import 'port_check.dart';
 import 'ports.dart';
 import 'voices.dart';
@@ -127,6 +128,8 @@ class _EditorState extends State<_Editor> {
           unawaited(runNodesCheck(_messages, widget.shell.send));
         } else if (message.settings == portCheckSettings) {
           unawaited(runPortCheck(message, _messages, widget.shell.send));
+        } else if (message.settings == inputCheckSettings) {
+          unawaited(runInputCheck(message, _messages, widget.shell.send));
         } else {
           unawaited(_openGraph());
         }

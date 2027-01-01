@@ -89,6 +89,20 @@ if (message is AudShellRemoteMidi) {
 }
 ```
 
+As a music effect a unit has the audio inputs its `plugin.json` asks for, up to sixteen.
+The editor connects them like any input of its graph, and hears which of them the host
+has enabled:
+
+```dart
+if (welcome.audioInputs >= 3) {
+  // Input 3 is the input bus 2 of the graph.
+  graph.transaction((tx) => tx.connect(graph.io, node, fromBus: 2));
+}
+if (message is AudShellAudioInputs) {
+  // message.on: the inputs the host has enabled, from 1
+}
+```
+
 The example (`example/`) is the unit "Aud Example" of the graph's own nodes, its
 container app for macOS and iOS and an editor with its presets and four keys.
 Two buttons add a voice to the graph of the unit and remove it
@@ -119,9 +133,19 @@ another key, the other gives the outputs new names.
   its notices and those of every Dart package into
   `App.framework/flutter_assets/NOTICES.Z`
 
-- Hosts give audio to a music effect only: with `inputs` 1 in `plugin.json` the
-  unit is listed twice, as an instrument (`aumu`), whose input is silent, and as
-  a music effect (`aumf`)
+- Hosts give audio to a music effect only: with `inputs` in `plugin.json`, up to
+  16, the unit is listed twice, as an instrument (`aumu`) without an input, and as
+  a music effect (`aumf`) with all of them
+- The first input is heard always, the others while the host has them enabled. Hosts
+  enable the first one whether anything is routed there or not, so only its level tells
+- What a host does with the inputs is up to it. Loopy Pro 2.2 offers all 16, as "Bus 1"
+  to "Bus 16" instead of their names, and enables one with its route. Logic Pro 13.0
+  offers one source, "Side Chain", which arrives at the first input
+- An instrument the unit plays comes back at an input one block of the host later. In
+  Loopy Pro it starts with that block, wherever in its own block the note was: a note at
+  the start of a block comes back after exactly one, others up to a block earlier
+- A project with the graph of a unit with several inputs plays in a unit before 1.3.0
+  with the graph of that one; the saved one stays in the project
 - The editor ends with its view; `editorLifetime` of `plugin.json` is passed over. So
   the further MIDI outputs send while the view is open, and nobody hears the second
   input without it
@@ -160,10 +184,14 @@ another key, the other gives the outputs new names.
   (macOS arm64, iOS, the simulator), the extension's `Info.plist` and an
   xcconfig for an app's extension target, which holds no code of its own.
 - Dart (`lib/`): `AudAuv3Shell`, the editor's end of the protocol.
-- The trial unit (`test/trial`): no part of the shell, but an instrument that writes
-  down what a host does with 64 named MIDI outputs and two virtual MIDI cables, in the
-  unified log under `com.example.audAudioAuv3PortTrial`. `host.js --trial` builds and
-  registers it as "Aud Port Trial".
+- The trial units (`test/trial`): no part of the shell, but two units in one extension
+  that write down what a host does. "Aud Port Trial" is an instrument with 64 named
+  MIDI outputs and two virtual MIDI cables. "Aud Input Trial" is a music effect with
+  sixteen stereo inputs, which shows which of them a host switches on, what it delivers
+  there, and how many frames after a note the instrument it plays comes back. Their
+  view has their switches and the log, which also goes to the unified log under
+  `com.example.audAudioAuv3Trial` and into `trial.log` in the documents of the
+  extension. `host.js --trial` builds and registers them.
 
 ## Status
 
@@ -192,10 +220,14 @@ changes and the audio input; `--validate` runs `auval` too, for both types,
 `--play <seconds>` plays live in the realtime mode. `--app-group` checks that
 app, editor and unit read one file at `shared:`; the group starts with the team
 of the identity. The extension does not start with an ad hoc signature.
+`host.js --inputs --sign "<identity>" --validate` takes the unit of `test/host/inputs`
+and checks that each of 16 inputs arrives at its bus of the graph, that one the host
+disables is silent, and that the editor hears of it.
 `host.js --ports --sign "<identity>" --validate` does the same with "Aud Example
 Ports" and checks the outputs, their names, the state and the second input, once in
 MIDI bytes and once in MIDI event lists. `host.js --trial --sign "<identity>"` takes
-the trial unit alone.
+the trial units instead of the shell. For a device, build the example for iOS after
+`build-plugin.js --trial --platform ios`.
 
 ## License
 

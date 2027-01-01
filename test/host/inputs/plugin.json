@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "Aud Example Inputs",
+  "vendor": "audaudio",
+  "version": "0.2.0",
+  "bundleId": "com.example.audAudioAuv3Inputs",
+  "packages": [],
+  "inputs": 16,
+  "document": "document.json",
+  "presets": "presets.json",
+  "parameters": [
+    { "node": "low", "param": "master", "name": "Inputs 1 to 8" },
+    { "node": "high", "param": "master", "name": "Inputs 9 to 16" }
+  ],
+  "controls": [],
+  "auv3": {
+    "type": "aumu",
+    "subtype": "AExi",
+    "manufacturer": "Demo",
+    "description": "The unit of the input checks, with sixteen audio inputs",
+    "tags": ["Synthesizer"],
+    "cacheBudgetMB": { "macos": 256, "ios": 96 },
+    "editorEntrypoint": "auv3EditorMain"
+  }
+}

@@ -14,10 +14,12 @@
 //
 //   aud_auv3_host <type> <subtype> <manufacturer> [--presets n]
 //     [--editor seconds] [--snapshot <png>] [--tap x,y] [--play seconds]
-//     [--graph [--app-group <id>]] [--input] [--ports [--lists]] [--trial]
+//     [--graph [--app-group <id>]] [--input] [--inputs] [--ports [--lists]] [--trial]
 //
-// --trial runs only the checks of the unit of test/trial: the names of its MIDI
-// outputs, a note at every output, other names, and an event at each of its cables.
+// --trial runs only the checks of a unit of test/trial. Of the instrument: the names of
+// its MIDI outputs, a note at every output, other names, and an event at each of its
+// cables. Of the music effect: the names of its audio inputs, the level of those that are
+// switched on, and the frames after which its note comes back at one of them.
 //
 // --graph runs only the checks of a graph that changes: the example's editor
 // builds a voice while blocks of 128 frames render at the pace of the clock,
@@ -28,7 +30,12 @@
 // plays at them, and answers what the host sends to the cable of the second input.
 // With --lists the host speaks in MIDI event lists, both ways, instead of bytes.
 //
-// --input runs only the check of the audio input, on a music effect (aumf).
+// --input runs only the checks of the one audio input, on a music effect (aumf).
+//
+// --inputs runs only the checks of sixteen audio inputs, on the unit of
+// test/host/inputs: as an instrument it has none. As a music effect each is heard at a
+// level of its own, all but the first only while they are enabled, and the editor hears
+// which are, one of version 6 nothing of it. A project saved with one input plays.
 //
 // --play renders blocks of 128 frames at the pace of the clock, as a host
 // plays live, with a new note every 120 ms over five octaves, and counts
@@ -230,8 +237,10 @@ func setEditorSettings(_ settings: String) throws {
 }
 
 // Shows the editor in a window until it left what it saw as its settings, and
-// for `rest` seconds more. Runs `before` and closes the window.
-func askEditor(rest: Double, before: () -> Void = {}) -> [String: Any] {
+// for `rest` seconds more. Runs `before` and closes the window. Hands `meanwhile` what
+// the editor left until then, again and again.
+func askEditor(rest: Double, meanwhile: ([String: Any]) -> Void = { _ in },
+               before: () -> Void = {}) -> [String: Any] {
   var controller: NSViewController?
   au.requestViewController { controller = $0 }
   wait(10) { controller != nil }
@@ -243,6 +252,7 @@ func askEditor(rest: Double, before: () -> Void = {}) -> [String: Any] {
   wait(30) {
     let left = shellState(au.fullState)["editor"] as? String ?? ""
     seen = (try? JSONSerialization.jsonObject(with: Data(left.utf8))) as? [String: Any] ?? [:]
+    meanwhile(seen)
     return seen["done"] != nil
   }
   wait(rest) { false }
@@ -645,8 +655,244 @@ func checkInput() throws {
     furthest = max(furthest, abs(left[i] - expected))
   }
   engine.stop()
-  report("input", au.inputBusses.count == 1 && furthest < 1e-4,
-         ["furthest": furthest, "inputs": au.inputBusses.count])
+  report("input", au.inputBusses.count == 1 && au.inputBusses[0].name == "Input" && furthest < 1e-4,
+         ["furthest": furthest, "inputs": au.inputBusses.count,
+          "name": au.inputBusses[0].name ?? ""])
+  // The editor hears that the host uses it.
+  try setEditorSettings("aud-input-check")
+  let seen = askEditor(rest: 0)
+  report("inputEditor", seen["audioInputs"] as? Int == 1 && seen["audioInputsOn"] as? [Int] == [1]
+           && seen["heard"] as? [[Int]] == [[1]], seen)
+}
+
+// A host of the bare unit, which feeds its audio inputs: blocks one after the other as
+// fast as they come, each input filled by `feed` with the samples of a frame, null for
+// one without audio.
+final class InputHost {
+  typealias Feed = (_ input: Int, _ frame: Int64) -> (Float, Float)?
+  let au: AUAudioUnit
+  let frames: AUAudioFrameCount
+  private let render: AURenderBlock
+  private let output: AVAudioPCMBuffer
+  private(set) var position: Int64 = 0
+  // The inputs the unit pulled, from 1, and both channels it gave.
+  private(set) var pulled: Set<Int> = []
+  private(set) var samples: [(Float, Float)] = []
+  private(set) var failedBlocks = 0
+
+  // Switches the inputs `on` on, from 1, and the others off.
+  init(_ au: AUAudioUnit, on: Set<Int>, frames: AUAudioFrameCount = 480) throws {
+    self.au = au
+    self.frames = frames
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    au.maximumFramesToRender = frames
+    try au.outputBusses[0].setFormat(format)
+    for input in 1...au.inputBusses.count {
+      let bus = au.inputBusses[input - 1]
+      if on.contains(input) { try bus.setFormat(format) }
+      bus.isEnabled = on.contains(input)
+    }
+    try au.allocateRenderResources()
+    render = au.renderBlock
+    output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+    output.frameLength = frames
+  }
+
+  func run(_ blocks: Int, feed: @escaping Feed) {
+    for _ in 0..<blocks {
+      var flags: AudioUnitRenderActionFlags = []
+      var stamp = AudioTimeStamp()
+      stamp.mFlags = .sampleTimeValid
+      stamp.mSampleTime = Double(position)
+      let start = position
+      let status = render(&flags, &stamp, frames, 0, output.mutableAudioBufferList) {
+        [self] _, _, count, input, list in
+        pulled.insert(input + 1)
+        let buffers = UnsafeMutableAudioBufferListPointer(list)
+        for i in 0..<Int(count) {
+          guard let (left, right) = feed(input + 1, start + Int64(i)) else {
+            return kAudioUnitErr_NoConnection
+          }
+          for (c, buffer) in buffers.enumerated() {
+            buffer.mData?.assumingMemoryBound(to: Float.self)[i] = c == 0 ? left : right
+          }
+        }
+        return noErr
+      }
+      if status != noErr { failedBlocks += 1 }
+      let (left, right) = (output.floatChannelData![0], output.floatChannelData![1])
+      for i in 0..<Int(frames) { samples.append((left[i], right[i])) }
+      position += Int64(frames)
+    }
+  }
+
+  func close() { au.deallocateRenderResources() }
+}
+
+func inputNames(_ count: Int) -> [String] {
+  (1...count).map { String(format: "Input %02d", $0) }
+}
+
+// Sixteen inputs, each through a gain of its own: a sixteenth of its number.
+func checkInputs() throws {
+  let count = 16
+  try setEditorSettings("aud-input-check")
+  guard description.componentType == kAudioUnitType_MusicEffect else {
+    let seen = askEditor(rest: 0)
+    report("inputsOfInstrument", au.inputBusses.count == 0 && seen["audioInputs"] as? Int == 0
+             && (seen["heard"] as? [[Int]])?.isEmpty == true, seen)
+    return
+  }
+  let names = (0..<au.inputBusses.count).map { au.inputBusses[$0].name ?? "" }
+  report("inputNames", names == inputNames(count), ["names": names])
+
+  // Each input sounds in a slot of its own, left louder than right.
+  let slot: Int64 = 4800
+  let feed: InputHost.Feed = { input, frame in
+    (frame % (slot * 16)) / slot == Int64(input - 1) ? (0.8, 0.4) : (0, 0)
+  }
+  let switchOn = { (on: Set<Int>) in
+    for input in 1...count { au.inputBusses[input - 1].isEnabled = on.contains(input) }
+    wait(0.3) { false }
+  }
+  // The largest distance of what came out from a frame on from what should, when only
+  // the inputs `on` are heard.
+  let distance = { (host: InputHost, from: Int, on: Set<Int>, gainOf: (Int) -> Float) -> Float in
+    var furthest: Float = 0
+    for frame in from..<host.samples.count {
+      let input = frame % Int(slot * 16) / Int(slot) + 1
+      let gain = on.contains(input) ? gainOf(input) : 0
+      let (left, right) = host.samples[frame]
+      furthest = max(furthest, abs(left - 0.8 * gain), abs(right - 0.4 * gain))
+    }
+    return furthest
+  }
+  let delivered = { (input: Int) in Float(input) / 16 }
+  let round = Int(slot) * 16 / 480
+  let all = Set(1...count)
+  let host = try InputHost(au, on: all)
+  host.run(round, feed: feed)
+  let heard = distance(host, 0, all, delivered)
+  report("inputBuses", heard < 1e-6 && host.pulled == all && host.failedBlocks == 0,
+         ["furthest": heard, "pulled": host.pulled.count, "failed": host.failedBlocks])
+
+  // Two of them, switched while the unit renders on; the host still has audio for all.
+  // The first input is heard whether it is on or not.
+  switchOn([2, 5])
+  let start = host.samples.count
+  host.run(round, feed: feed)
+  let two = distance(host, start, [1, 2, 5], delivered)
+  // None at all.
+  switchOn([])
+  let silent = host.samples.count
+  host.run(round, feed: feed)
+  let none = distance(host, silent, [1], delivered)
+  report("inputsOff", two < 1e-6 && none < 1e-6 && host.failedBlocks == 0,
+         ["twoOn": two, "noneOn": none, "failed": host.failedBlocks])
+
+  // The editor hears what is on with its welcome, once more behind it, and then what
+  // the host switched: sixteen switches in a row are one or two messages.
+  switchOn([1, 3])
+  var step = 0
+  let seen = askEditor(rest: 0, meanwhile: { seen in
+    let heard = seen["heard"] as? [[Int]] ?? []
+    if step == 0 && heard.count == 1 {
+      step = 1
+      for input in 1...count { au.inputBusses[input - 1].isEnabled = true }
+    } else if step == 1 && heard.last?.count == count {
+      step = 2
+      for input in 1...count { au.inputBusses[input - 1].isEnabled = [2, 5].contains(input) }
+    } else if step == 2 && seen["old"] != nil {
+      step = 3
+      for input in 1...count { au.inputBusses[input - 1].isEnabled = input == 7 }
+    }
+  })
+  let messages = seen["heard"] as? [[Int]] ?? []
+  let isAll = messages.contains(Array(1...count))
+  report("inputsEditor", seen["version"] as? Int == 7 && seen["audioInputs"] as? Int == count
+           && seen["audioInputsOn"] as? [Int] == [1, 3] && messages.first == [1, 3] && isAll
+           && messages.last == [2, 5] && messages.count <= 5, seen)
+  // An editor of version 6 does not know the message and would end its connection.
+  let old = seen["old"] as? [String: Int] ?? [:]
+  report("inputsOldEditor", step == 3 && old["inputs"] == 0 && (old["transports"] ?? 0) > 0, old)
+  host.close()
+
+  // A project saved while the unit had one input: its graph plays, that input is the
+  // first one, and the further ones are there.
+  var shell = shellState(au.fullState)
+  // A state with a graph.
+  shell["schema"] = 2
+  shell["document"] = [
+    "schema": 1, "name": "one input", "inputChannels": [2], "outputChannels": [2],
+    "nodes": ["low", "high"].map { id -> [String: Any] in
+      ["id": id, "type": "aud.graph.mixer", "inputChannels": [Int](repeating: 2, count: 8),
+       "outputChannels": [2],
+       "preset": ["schema": 1, "type": "aud.graph.mixer", "params": ["gain0": 0.5]]]
+    },
+    "connections": [["from": "graph", "to": "low", "toBus": 0], ["from": "low", "to": "graph"],
+                    ["from": "high", "to": "graph"]],
+  ] as [String: Any]
+  var full = au.fullState ?? [:]
+  full["aud_state"] = String(data: try JSONSerialization.data(withJSONObject: shell), encoding: .utf8)!
+  au.fullState = full
+  wait(0.5) { false }
+  let restored = try InputHost(au, on: all)
+  // The gains of the restored graph glide to their values in the first blocks.
+  restored.run(2 * round, feed: feed)
+  let first = distance(restored, round * 480, [1]) { _ in 0.5 }
+  restored.close()
+  let settled = restored.samples.prefix(Int(slot)).lastIndex { abs($0.0 - 0.4) > 1e-6 } ?? 0
+  let document = shellState(au.fullState)["document"] as? [String: Any] ?? [:]
+  let channels = document["inputChannels"] as? [Int] ?? []
+  report("inputsOldProject", first < 1e-6 && channels == [Int](repeating: 2, count: count),
+         ["furthest": first, "inputs": channels.count, "settledAt": settled])
+}
+
+func checkInputTrial() throws {
+  let names = (0..<au.inputBusses.count).map { au.inputBusses[$0].name ?? "" }
+  let atFirst = (0..<au.inputBusses.count).filter { au.inputBusses[$0].isEnabled }.map { $0 + 1 }
+  report("trialInputs", names == inputNames(16) && au.midiOutputNames == ["MIDI Out"],
+         ["names": names, "enabledAtFirst": atFirst])
+
+  // A tone at input 2, a quiet one at input 1, and at input 5 the note of the unit, which
+  // comes back as a tone 1,200 frames later. Input 9 is on and gets nothing.
+  let lock = NSLock()
+  var notes: [Int64] = []
+  au.midiOutputEventBlock = { time, cable, length, bytes in
+    if cable == 0 && length == 3 && bytes[0] == 0x90 {
+      lock.lock()
+      notes.append(time)
+      lock.unlock()
+    }
+    return noErr
+  }
+  let host = try InputHost(au, on: [1, 2, 5, 9])
+  host.run(250) { input, frame in  // 2.5 s
+    switch input {
+    case 1: return (0.01, 0.01)
+    case 2: return (0.1, 0.1)
+    case 5:
+      lock.lock()
+      defer { lock.unlock() }
+      let isSounding = notes.contains { frame >= $0 + 1200 && frame < $0 + 6000 }
+      return isSounding ? (0.5, 0.5) : (0, 0)
+    default: return nil
+    }
+  }
+  wait(1.5) { false }
+  let parameters = au.parameterTree?.allParameters ?? []
+  let value = { (identifier: String) -> Float in
+    parameters.first { $0.identifier == identifier }?.value ?? -1000
+  }
+  let levels = (1...16).map { value("level\($0)") }
+  let delays = (1...16).map { value("delay\($0)") }
+  let isLevel = abs(levels[0] + 40) < 0.1 && abs(levels[1] + 20) < 0.1
+    && levels.dropFirst(5).allSatisfy { $0 == -120 }
+  report("trialLevels", isLevel && host.failedBlocks == 0,
+         ["levels": levels, "pulled": host.pulled.sorted(), "failed": host.failedBlocks])
+  report("trialDelay", delays[4] == 1200 && notes.count == 3 && delays[8] == -1,
+         ["delays": delays, "notes": notes])
+  host.close()
 }
 
 func checkTrial() throws {
@@ -705,15 +951,22 @@ func checkTrial() throws {
 }
 
 if arguments.contains("--trial") {
-  do { try checkTrial() } catch { report("render", false, ["error": "\(error)"]) }
+  do {
+    if description.componentType == kAudioUnitType_MusicEffect {
+      try checkInputTrial()
+    } else {
+      try checkTrial()
+    }
+  } catch { report("render", false, ["error": "\(error)"]) }
   exit(failed ? 1 : 0)
 }
 
-if ["--graph", "--input", "--ports"].contains(where: arguments.contains) {
+if ["--graph", "--input", "--inputs", "--ports"].contains(where: arguments.contains) {
   do {
     if arguments.contains("--ports") { try checkPorts() }
     if arguments.contains("--graph") { try checkGraph() }
     if arguments.contains("--input") { try checkInput() }
+    if arguments.contains("--inputs") { try checkInputs() }
   } catch {
     report("render", false, ["error": "\(error)"])
   }

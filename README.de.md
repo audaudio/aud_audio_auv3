@@ -90,6 +90,20 @@ if (message is AudShellRemoteMidi) {
 }
 ```
 
+Als Musik-Effekt hat eine Unit die Audio-Eingänge, nach denen ihre `plugin.json` fragt,
+bis zu sechzehn. Der Editor verbindet sie wie jeden Eingang seines Graphs und hört,
+welche davon der Host eingeschaltet hat:
+
+```dart
+if (welcome.audioInputs >= 3) {
+  // Input 3 is the input bus 2 of the graph.
+  graph.transaction((tx) => tx.connect(graph.io, node, fromBus: 2));
+}
+if (message is AudShellAudioInputs) {
+  // message.on: the inputs the host has enabled, from 1
+}
+```
+
 Das Beispiel (`example/`) ist die Unit „Aud Example" aus den eigenen Knoten des
 Graphen, ihre Container-App für macOS und iOS und ein Editor mit ihren Presets
 und vier Tasten. Zwei Knöpfe ergänzen eine Stimme im Graphen der Unit und
@@ -121,9 +135,21 @@ je Schlag, jeder eine andere Taste, der andere gibt den Ausgängen neue Namen.
   schreibt seine Hinweise und die jedes Dart-Pakets in
   `App.framework/flutter_assets/NOTICES.Z`
 
-- Hosts geben Audio nur an einen Musik-Effekt: Mit `inputs` 1 in `plugin.json`
-  steht die Unit zweimal in der Liste, als Instrument (`aumu`), dessen Eingang
-  still ist, und als Musik-Effekt (`aumf`)
+- Hosts geben nur einem Musik-Effekt Audio: Mit `inputs` in der `plugin.json`, bis zu
+  16, steht die Unit zweimal in der Liste, als Instrument (`aumu`) ohne Eingang und als
+  Musik-Effekt (`aumf`) mit allen
+- Der erste Eingang ist immer zu hören, die anderen, solange der Host sie eingeschaltet
+  hat. Den ersten schalten Hosts ein, ob etwas dorthin geleitet wird oder nicht; nur sein
+  Pegel sagt es
+- Was ein Host mit den Eingängen tut, liegt bei ihm. Loopy Pro 2.2 bietet alle 16 an, als
+  „Bus 1“ bis „Bus 16“ statt mit ihren Namen, und schaltet einen mit seinem Weg ein.
+  Logic Pro 13.0 bietet eine Quelle an, „Sidechain“, die am ersten Eingang ankommt
+- Ein Instrument, das die Unit spielt, kommt einen Block des Hosts später an einem
+  Eingang zurück. In Loopy Pro beginnt es mit diesem Block, wo auch immer die Note in
+  ihrem Block lag: Eine Note am Anfang eines Blocks kommt nach genau einem zurück, andere
+  bis zu einem Block früher
+- Ein Projekt mit dem Graphen einer Unit mit mehreren Eingängen spielt in einer Unit vor
+  1.3.0 mit deren eigenem Graphen; der gesicherte bleibt im Projekt
 - Ein von einem Editor geänderter Graph steht mit seinem Dokument in `fullState`;
   Units vor 1.1.0 lehnen diesen Zustand ab
 - Der Editor endet mit seiner Ansicht; `editorLifetime` aus `plugin.json` wird
@@ -164,10 +190,14 @@ je Schlag, jeder eine andere Taste, der andere gibt den Ausgängen neue Namen.
   Erweiterung und eine xcconfig für das Erweiterungs-Target einer App, das
   keinen eigenen Code enthält.
 - Dart (`lib/`): `AudAuv3Shell`, das Ende des Protokolls im Editor.
-- Die Versuchs-Unit (`test/trial`): kein Teil der Shell, sondern ein Instrument, das im
-  Unified Log unter `com.example.audAudioAuv3PortTrial` aufschreibt, was ein Host mit
-  64 benannten MIDI-Ausgängen und zwei virtuellen MIDI-Kabeln tut. `host.js --trial`
-  baut und registriert sie als „Aud Port Trial“.
+- Die Versuchs-Units (`test/trial`): kein Teil der Shell, sondern zwei Units in einer
+  Erweiterung, die aufschreiben, was ein Host tut. „Aud Port Trial“ ist ein Instrument
+  mit 64 benannten MIDI-Ausgängen und zwei virtuellen MIDI-Kabeln. „Aud Input Trial“ ist
+  ein Musik-Effekt mit sechzehn Stereo-Eingängen und zeigt, welche davon ein Host
+  einschaltet, was er dort liefert und wie viele Frames nach einer Note das Instrument
+  zurückkommt, das er damit spielt. Ihre Ansicht hat ihre Schalter und das Protokoll,
+  das auch im Unified Log unter `com.example.audAudioAuv3Trial` und in `trial.log` in
+  den Dokumenten der Erweiterung steht. `host.js --trial` baut und registriert sie.
 
 ## Status
 
@@ -198,10 +228,14 @@ macOS, registriert sie und startet den Test-Host
 eigenen Prozesses lädt: Presets, Rendering, Zustand, zwei Instanzen,
 Echtzeit-Blöcke, der MIDI-Ausgang und der Editor; `--validate` startet
 zusätzlich `auval`, `--play <seconds>` spielt live im Echtzeit-Modus.
+`host.js --inputs --sign "<identity>" --validate` nimmt die Unit aus `test/host/inputs`
+und prüft, dass jeder von 16 Eingängen an seinem Bus des Graphs ankommt, dass ein vom
+Host ausgeschalteter still ist und dass der Editor davon erfährt.
 `host.js --ports --sign "<identity>" --validate` tut dasselbe mit „Aud Example
 Ports“ und prüft die Ausgänge, ihre Namen, den Zustand und den zweiten Eingang, einmal
 in MIDI-Bytes und einmal in MIDI-Ereignislisten. `host.js --trial --sign
-"<identity>"` nimmt die Versuchs-Unit allein.
+"<identity>"` nimmt die Versuchs-Units statt der Shell. Für ein Gerät wird das Beispiel
+nach `build-plugin.js --trial --platform ios` für iOS gebaut.
 
 ## Lizenz
 

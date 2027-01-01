@@ -4,11 +4,9 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// An Audio Unit that asks a host questions: an instrument with 64 MIDI outputs
-// behind "MIDI Out" and two virtual MIDI cables in, which writes down what the
-// host does with them. It is no part of the shell and shares no code with it.
-// scripts/build-plugin.js --trial builds it, scripts/host.js --trial puts it into
-// the example app, registers it and looks at it.
+// A trial unit (aud_auv3_trial.h) for MIDI: an instrument with 64 MIDI outputs behind
+// "MIDI Out" and two virtual MIDI cables in, which writes down what the host does with
+// them.
 //
 // It is silent. Its switches are parameters, which a host shows in its generic
 // view and keeps in its project:
@@ -17,20 +15,13 @@
 // - Controllers: a CC 1 and a pitch bend per beat at every output
 // - Tail: none, or a day
 // "Heard Cable" shows the cable of the last event that arrived, from 1.
-//
-// The log, one line per question of the host and per event:
-//   log stream --info --predicate 'subsystem == "com.example.audAudioAuv3PortTrial"'
 
-#include <TargetConditionals.h>
+#include "aud_auv3_trial.h"
 
 #import <AVFoundation/AVFoundation.h>
-#import <AudioToolbox/AudioToolbox.h>
-#import <CoreAudioKit/CoreAudioKit.h>
 #import <CoreMIDI/CoreMIDI.h>
-#import <os/log.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -40,8 +31,6 @@ namespace {
 // The outputs behind "MIDI Out".
 constexpr int kOutputs = 64;
 
-constexpr double kDay = 24 * 60 * 60;
-
 enum : AUParameterAddress {
   kNames = 1,
   kNotes = 2,
@@ -49,13 +38,6 @@ enum : AUParameterAddress {
   kTail = 4,
   kHeardCable = 5,
 };
-
-os_log_t logOf() {
-  static os_log_t log = os_log_create("com.example.audAudioAuv3PortTrial", "trial");
-  return log;
-}
-
-void line(NSString* text) { os_log_info(logOf(), "%{public}@", text); }
 
 // An event on its way from the render thread to the log.
 struct Arrived {
@@ -66,36 +48,6 @@ struct Arrived {
   bool isList = false;
 };
 
-// A ring of one writer and one reader; what finds no room is counted.
-class Events {
- public:
-  void push(const Arrived& event) {
-    const uint32_t tail = tail_.load(std::memory_order_relaxed);
-    if (tail - head_.load(std::memory_order_acquire) >= slots_.size()) {
-      lost_.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    slots_[tail % slots_.size()] = event;
-    tail_.store(tail + 1, std::memory_order_release);
-  }
-
-  bool pop(Arrived* event) {
-    const uint32_t head = head_.load(std::memory_order_relaxed);
-    if (head == tail_.load(std::memory_order_acquire)) return false;
-    *event = slots_[head % slots_.size()];
-    head_.store(head + 1, std::memory_order_release);
-    return true;
-  }
-
-  uint32_t takeLost() { return lost_.exchange(0, std::memory_order_relaxed); }
-
- private:
-  std::array<Arrived, 512> slots_{};
-  std::atomic<uint32_t> head_{0};
-  std::atomic<uint32_t> tail_{0};
-  std::atomic<uint32_t> lost_{0};
-};
-
 // What the render block works on; the unit owns it.
 struct State {
   std::atomic<bool> notes{false};
@@ -103,7 +55,7 @@ struct State {
   std::atomic<int> heardCable{0};
   std::atomic<uint32_t> blocks{0};
   std::atomic<uint32_t> sent{0};
-  Events events;
+  Ring<Arrived> events;
   AUMIDIOutputEventBlock output = nil;
   AUMIDIEventListBlock outputList = nil;
   AUHostMusicalContextBlock musicalContext = nil;
@@ -178,9 +130,6 @@ struct State {
 }  // namespace
 
 // #############################################################################
-@interface AudAuv3PortTrial : AUAudioUnit
-@end
-
 @implementation AudAuv3PortTrial {
   std::unique_ptr<State> _state;
   AUAudioUnitBus* _outputBus;
@@ -221,23 +170,7 @@ struct State {
 }
 
 - (void)makeParameters {
-  const AudioUnitParameterOptions flags =
-      kAudioUnitParameterFlag_IsReadable | kAudioUnitParameterFlag_IsWritable;
-  AUParameter* (^list)(NSString*, NSString*, AUParameterAddress, NSArray<NSString*>*) =
-      ^(NSString* identifier, NSString* name, AUParameterAddress address,
-        NSArray<NSString*>* values) {
-        return [AUParameterTree createParameterWithIdentifier:identifier
-                                                         name:name
-                                                      address:address
-                                                          min:0
-                                                          max:values.count - 1
-                                                         unit:kAudioUnitParameterUnit_Indexed
-                                                     unitName:nil
-                                                        flags:flags
-                                                 valueStrings:values
-                                          dependentParameters:nil];
-      };
-  AUParameter* tail = list(@"tail", @"Tail", kTail, @[ @"None", @"A day" ]);
+  AUParameter* tail = switchParameter(@"tail", @"Tail", kTail, @[ @"None", @"A day" ]);
   tail.value = 1;
   AUParameter* heard =
       [AUParameterTree createParameterWithIdentifier:@"heard"
@@ -252,9 +185,10 @@ struct State {
                                         valueStrings:nil
                                  dependentParameters:nil];
   _tree = [AUParameterTree createTreeWithChildren:@[
-    list(@"names", @"Names", kNames, @[ @"Port", @"Node", @"Voice" ]),
-    list(@"notes", @"Notes", kNotes, @[ @"Off", @"On" ]),
-    list(@"controllers", @"Controllers", kControllers, @[ @"Off", @"On" ]), tail, heard
+    switchParameter(@"names", @"Names", kNames, @[ @"Port", @"Node", @"Voice" ]),
+    switchParameter(@"notes", @"Notes", kNotes, @[ @"Off", @"On" ]),
+    switchParameter(@"controllers", @"Controllers", kControllers, @[ @"Off", @"On" ]), tail,
+    heard
   ]];
   __weak AudAuv3PortTrial* weakSelf = self;
   State* state = _state.get();
@@ -404,6 +338,10 @@ struct State {
   };
 }
 
+- (NSString*)report {
+  return @"";
+}
+
 // .............................................................................
 // Writes a summary per second and what arrived.
 - (void)startTimer {
@@ -433,43 +371,5 @@ struct State {
   });
   dispatch_resume(_timer);
 }
-
-@end
-
-// #############################################################################
-// The principal class of the extension, under the name its Info.plist has.
-@interface AudAuv3ViewController : AUViewController <AUAudioUnitFactory>
-@end
-
-@implementation AudAuv3ViewController
-
-- (AUAudioUnit*)createAudioUnitWithComponentDescription:(AudioComponentDescription)description
-                                                  error:(NSError**)error {
-  return [[AudAuv3PortTrial alloc] initWithComponentDescription:description options:0 error:error];
-}
-
-#if TARGET_OS_OSX
-- (void)loadView {
-  NSTextField* text = [NSTextField
-      wrappingLabelWithString:@"Aud Port Trial. Its switches are its parameters: show them "
-                              @"in the view of the controls."];
-  self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 420, 120)];
-  text.frame = NSInsetRect(self.view.bounds, 20, 20);
-  text.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  [self.view addSubview:text];
-  self.preferredContentSize = NSMakeSize(420, 120);
-}
-#else
-- (void)viewDidLoad {
-  [super viewDidLoad];
-  UILabel* text = [[UILabel alloc] initWithFrame:CGRectInset(self.view.bounds, 20, 20)];
-  text.numberOfLines = 0;
-  text.text = @"Aud Port Trial. Its switches are its parameters: show them in the view "
-              @"of the parameters.";
-  text.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  [self.view addSubview:text];
-  self.preferredContentSize = CGSizeMake(420, 120);
-}
-#endif
 
 @end

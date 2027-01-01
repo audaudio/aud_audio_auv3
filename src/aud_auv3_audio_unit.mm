@@ -47,8 +47,18 @@ const double kTickNs = [] {
   return static_cast<double>(timebase.numer) / timebase.denom;
 }();
 
+// The name of the audio input `index`, from 0, of `count`: with two digits, as a host
+// may sort its buses by their names, or "Input" for the only one.
+NSString* inputName(uint32_t index, uint32_t count) {
+  return count == 1 ? @"Input" : [NSString stringWithFormat:@"Input %02u", index + 1];
+}
+
 // The key of the shell's state in fullState.
 NSString* const kStateKey = @"aud_state";
+
+// The property of an input bus the host switches, and what names its observation.
+NSString* const kEnabledKey = @"enabled";
+char kInputContext = 0;
 
 // The stable id of the parameter "Preset", the one of the VST3 shell.
 uint32_t presetParamId() {
@@ -91,15 +101,13 @@ struct RenderState {
   AUMIDIEventListBlock midiOutputList = nil;
   AUAudioFrameCount maxFrames = kDefaultMaxFrames;
   std::vector<float> scratch;
-  // Whether the unit has an input bus, and the buffers it pulls the input
-  // into.
-  bool hasInput = false;
-  std::vector<float> input;
-  struct {
-    AudioBufferList list;
-    AudioBuffer second;
-  } inputList{};
-  const float* inputChannels[2] = {};
+  // The audio inputs, those the host has enabled with a bit per input, and two
+  // channels per input: the buffers the unit pulls them into, each maxFrames long,
+  // and what it hands the engine.
+  uint32_t numInputs = 0;
+  const std::atomic<uint32_t>* inputsOn = nullptr;
+  std::vector<float> inputs;
+  std::vector<const float*> inputChannels;
   // Whether the unit has a second MIDI input.
   bool hasRemoteInput = false;
   TransportClock clock;
@@ -160,27 +168,46 @@ bool sendMidi(const RenderState& state, const EditorMidiMessage& midi,
   return true;
 }
 
-// Pulls the host's input for a block into the buffers of the unit; null for a
-// unit without an input, or a host that has nothing connected.
-const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* flags,
-                              const AudioTimeStamp* timestamp, AUAudioFrameCount frames,
-                              __unsafe_unretained AURenderPullInputBlock pull)
-    AUD_PLUGIN_NONBLOCKING {
-  if (!state.hasInput || pull == nil) return nullptr;
-  AudioBufferList& list = state.inputList.list;
+// Pulls the input `b`, from 0, for a block into its buffers and sets its channels;
+// false when the host has nothing for it. A host in another process answers a pull
+// it refuses with silence and no error.
+bool pullInput(RenderState& state, uint32_t b, AudioUnitRenderActionFlags flags,
+               const AudioTimeStamp* timestamp, AUAudioFrameCount frames,
+               __unsafe_unretained AURenderPullInputBlock pull) AUD_PLUGIN_NONBLOCKING {
+  struct {
+    AudioBufferList list;
+    AudioBuffer second;
+  } buffers{};
+  AudioBufferList& list = buffers.list;
   list.mNumberBuffers = 2;
   for (UInt32 c = 0; c < 2; ++c) {
     list.mBuffers[c].mNumberChannels = 1;
     list.mBuffers[c].mDataByteSize = frames * sizeof(float);
-    list.mBuffers[c].mData = state.input.data() + c * state.maxFrames;
+    list.mBuffers[c].mData = state.inputs.data() + (2 * b + c) * state.maxFrames;
   }
-  if (pull(flags, timestamp, frames, 0, &list) != noErr) return nullptr;
+  if (pull(&flags, timestamp, frames, b, &list) != noErr) return false;
   // The host may have put buffers of its own in the list.
   for (UInt32 c = 0; c < 2; ++c) {
-    state.inputChannels[c] = static_cast<const float*>(list.mBuffers[c].mData);
-    if (state.inputChannels[c] == nullptr) return nullptr;
+    if (list.mBuffers[c].mData == nullptr) return false;
+    state.inputChannels[2 * b + c] = static_cast<const float*>(list.mBuffers[c].mData);
   }
-  return state.inputChannels;
+  return true;
+}
+
+// Pulls the inputs for a block: the first one always, the others while the host has
+// them enabled. The channels of the rest are null; null for a unit without inputs.
+const float* const* pullInputs(RenderState& state, AudioUnitRenderActionFlags flags,
+                               const AudioTimeStamp* timestamp, AUAudioFrameCount frames,
+                               __unsafe_unretained AURenderPullInputBlock pull)
+    AUD_PLUGIN_NONBLOCKING {
+  if (state.numInputs == 0 || pull == nil) return nullptr;
+  const uint32_t wanted = state.inputsOn->load(std::memory_order_relaxed) | 1;
+  for (uint32_t b = 0; b < state.numInputs; ++b) {
+    if ((wanted >> b & 1) != 0 && pullInput(state, b, flags, timestamp, frames, pull)) continue;
+    state.inputChannels[2 * b] = nullptr;
+    state.inputChannels[2 * b + 1] = nullptr;
+  }
+  return state.inputChannels.data();
 }
 
 }  // namespace
@@ -194,8 +221,10 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   std::unique_ptr<Ports> _ports;
   // The connected editor of version 4 or later.
   std::unique_ptr<GraphSession> _session;
-  AUAudioUnitBus* _inputBus;
+  NSArray<AUAudioUnitBus*>* _inputBusses;
   AUAudioUnitBusArray* _inputBusArray;
+  // The inputs the host has enabled: input n, from 1, is bit n - 1.
+  std::atomic<uint32_t> _inputsOn;
   std::atomic<int32_t> _preset;
   std::unique_ptr<std::atomic<float>[]> _controlValues;
   std::unique_ptr<std::atomic<bool>[]> _controlDirty;
@@ -272,16 +301,24 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
                                                            busType:AUAudioUnitBusTypeOutput
                                                             busses:@[ _outputBus ]];
   // Hosts give audio to a music effect only; the instrument hears silence.
-  const bool hasInput =
-      _settings.inputs > 0 && description.componentType == kAudioUnitType_MusicEffect;
-  if (hasInput) {
-    _inputBus = [[AUAudioUnitBus alloc] initWithFormat:format error:outError];
-    if (_inputBus == nil) return nil;
-    _inputBus.maximumChannelCount = 2;
+  const uint32_t inputs =
+      description.componentType == kAudioUnitType_MusicEffect ? _settings.inputs : 0;
+  NSMutableArray<AUAudioUnitBus*>* inputBusses = [NSMutableArray array];
+  for (uint32_t b = 0; b < inputs; ++b) {
+    AUAudioUnitBus* bus = [[AUAudioUnitBus alloc] initWithFormat:format error:outError];
+    if (bus == nil) return nil;
+    bus.maximumChannelCount = 2;
+    bus.name = inputName(b, inputs);
+    [inputBusses addObject:bus];
   }
   _inputBusArray = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self
                                                           busType:AUAudioUnitBusTypeInput
-                                                           busses:hasInput ? @[ _inputBus ] : @[]];
+                                                           busses:inputBusses];
+  for (AUAudioUnitBus* bus in inputBusses) {
+    [bus addObserver:self forKeyPath:kEnabledKey options:0 context:&kInputContext];
+  }
+  _inputBusses = inputBusses;
+  [self readInputsOn];
   [self makePresets];
   [self makeParameterTree];
 
@@ -292,7 +329,9 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   _render->controlValues = _controlValues.get();
   _render->controlDirty = _controlDirty.get();
   _render->clock = TransportClock(_settings.freeRunningTransport);
-  _render->hasInput = hasInput;
+  _render->numInputs = inputs;
+  _render->inputsOn = &_inputsOn;
+  _render->inputChannels.assign(2 * inputs, nullptr);
   _render->hasRemoteInput = !_settings.remoteInput.empty();
   _render->editorMidi.prepare(_settings.midiPorts);
   _ports = std::make_unique<Ports>(_settings.midiPorts);
@@ -327,6 +366,31 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   // Before the engine it talks to.
   _session.reset();
   if (_meter != nil) dispatch_source_cancel(_meter);
+  for (AUAudioUnitBus* bus in _inputBusses) {
+    [bus removeObserver:self forKeyPath:kEnabledKey context:&kInputContext];
+  }
+}
+
+// .............................................................................
+// The host enables and disables inputs at any time, also from another process. It
+// counts from the next block on, and the editor hears of it from its session.
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id>*)change
+                       context:(void*)context {
+  if (context == &kInputContext) {
+    [self readInputsOn];
+  } else {
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+  }
+}
+
+- (void)readInputsOn {
+  uint32_t on = 0;
+  for (AUAudioUnitBus* bus in _inputBusses) {
+    if (bus.enabled) on |= 1u << bus.index;
+  }
+  _inputsOn.store(on, std::memory_order_relaxed);
 }
 
 // .............................................................................
@@ -587,6 +651,9 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   });
   _session->setHearsTransport(true);
   if (version >= kPortsProtocolVersion) _session->watchMidi(&_render->editorMidi);
+  if (version >= kInputsProtocolVersion && _inputBusses.count > 0) {
+    _session->watchInputs(&_inputsOn);
+  }
 }
 
 - (void)disconnectEditor {
@@ -646,6 +713,19 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   return !_settings.remoteInput.empty();
 }
 
+- (NSUInteger)audioInputs {
+  return _inputBusses.count;
+}
+
+- (NSArray<NSNumber*>*)audioInputsOn {
+  const uint32_t on = _inputsOn.load(std::memory_order_relaxed);
+  NSMutableArray<NSNumber*>* numbers = [NSMutableArray array];
+  for (uint32_t b = 0; b < _inputBusses.count; ++b) {
+    if ((on >> b & 1) != 0) [numbers addObject:@(b + 1)];
+  }
+  return numbers;
+}
+
 // .............................................................................
 // AUAudioUnit
 
@@ -678,7 +758,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
 }
 
 - (NSArray<NSNumber*>*)channelCapabilities {
-  return _inputBus != nil ? @[ @2, @2 ] : @[ @0, @2 ];
+  return _inputBusses.count > 0 ? @[ @2, @2 ] : @[ @0, @2 ];
 }
 
 - (BOOL)shouldChangeToFormat:(AVAudioFormat*)format forBus:(AUAudioUnitBus*)bus {
@@ -815,7 +895,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
   }
   _render->maxFrames = self.maximumFramesToRender;
   _render->scratch.assign(static_cast<size_t>(self.maximumFramesToRender) * 2, 0.0f);
-  if (_render->hasInput) _render->input.assign(_render->scratch.size(), 0.0f);
+  _render->inputs.assign(_render->scratch.size() * _render->numInputs, 0.0f);
   _render->musicalContext = self.musicalContextBlock;
   _render->transportState = self.transportStateBlock;
   _render->midiOutput = self.MIDIOutputEventBlock;
@@ -1014,9 +1094,8 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     }
 
     // Before the output is written: a host may use one buffer for both.
-    AudioUnitRenderActionFlags pullFlags = *actionFlags;
     const float* const* inputs =
-        pullInput(*state, &pullFlags, timestamp, frames, pullInputBlock);
+        pullInputs(*state, *actionFlags, timestamp, frames, pullInputBlock);
 
     float* channels[2];
     for (UInt32 c = 0; c < 2; ++c) {
@@ -1027,6 +1106,7 @@ const float* const* pullInput(RenderState& state, AudioUnitRenderActionFlags* fl
     }
     EngineBlock block;
     block.inputs = inputs;
+    block.numInputs = state->numInputs;
     block.outputs = channels;
     block.channels = output->mNumberBuffers >= 2 ? 2 : 1;
     block.frames = frames;

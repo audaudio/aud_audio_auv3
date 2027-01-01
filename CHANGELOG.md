@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.0 - 2027-01-01
+
+### Added
+
+- Add a trial unit for audio inputs
+- Put two trial units into one extension
+- Show the switches and the log of a trial unit in its view
+- Write the log of the trial units into a file as well
+
+### Changed
+
+- Give a music effect up to sixteen stereo audio inputs; a project with the graph of such
+a unit plays in an older version with the graph of that one
+- Tell the editor which inputs the host has enabled
+- Keep the first input as it was, now under the name "Input"
+- Say what Loopy Pro and Logic Pro do with the inputs
+
 ## 1.2.0 - 2027-01-01
 
 ### Changed

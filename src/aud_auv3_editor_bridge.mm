@@ -25,7 +25,7 @@ namespace {
 // The version of the shell protocol the bridge speaks (audShellProtocolVersion).
 // The editor of a unit ends with its view, which the welcome says by leaving out
 // editorStays.
-constexpr NSInteger kProtocolVersion = 6;
+constexpr NSInteger kProtocolVersion = 7;
 
 // What names an output no unit has.
 constexpr uint32_t kNoPort = std::numeric_limits<uint32_t>::max();
@@ -217,6 +217,8 @@ void sendTo(int64_t instance, const void* text, size_t length) {
     @"midiPorts" : @(unit.midiPorts),
     @"mergesSources" : @YES,
     @"hasRemoteInput" : @(unit.hasRemoteInput),
+    @"audioInputs" : @(unit.audioInputs),
+    @"audioInputsOn" : unit.audioInputsOn,
   }];
   _welcomed = YES;
 }
